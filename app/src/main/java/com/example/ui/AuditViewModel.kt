@@ -1,21 +1,21 @@
 package com.example.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.util.Base64
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiRemediationRepository
 import com.example.ai.AiStreamEvent
 import com.example.ai.TechStackChoice
 import com.example.data.AuditDatabase
-import com.example.data.AuditRepository
+import com.example.data.CloudRepository
+import com.example.data.OwnerConfigEntity
 import com.example.data.OwnerReportBuilder
 import com.example.data.SecurityAuditEngine
-import com.example.data.TargetRepository
-import com.example.data.UserRepository
 import com.example.model.AppTab
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
-import com.example.model.AuditSeverity
+import com.example.model.AuditSectorProfile
 import com.example.model.AuditStep
 import com.example.model.ChecklistCategory
 import com.example.model.FindingFilter
@@ -23,45 +23,61 @@ import com.example.model.FindingTriageStatus
 import com.example.model.GuideSubTab
 import com.example.model.HardeningOptions
 import com.example.model.OwnerAuthState
+import com.example.model.ProfileLoadState
 import com.example.model.ScanSchedule
 import com.example.model.ScanUiState
 import com.example.model.SecurityTarget
 import com.example.model.TargetCriticality
 import com.example.model.TargetType
 import com.example.model.UserAccount
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
-class AuditViewModel(application: Application) : AndroidViewModel(application) {
+private const val TAG = "AuditViewModel"
 
-    private val database = AuditDatabase.getInstance(application)
-    private val repository = AuditRepository(database.auditDao(), database.checklistDao())
-    private val userRepository = UserRepository(
-        context = application,
-        userDao = database.userDao(),
-        ownerConfigDao = database.ownerConfigDao()
-    )
-    private val targetRepository = TargetRepository(
-        targetDao = database.targetDao(),
-        triageDao = database.findingTriageDao()
-    )
+class AuditViewModel(
+    private val cloudRepository: CloudRepository,
+    private val localDatabase: AuditDatabase,
+    private val currentUserId: String,
+    val currentUserEmail: String?,
+    val currentUserDisplayName: String?,
+    val isCurrentUserAdmin: Boolean
+) : ViewModel() {
+
     private val auditEngine = SecurityAuditEngine()
     private val aiRepository = AiRemediationRepository()
+    private val ownerConfigDao = localDatabase.ownerConfigDao()
 
     private val _selectedAiStack = MutableStateFlow(TechStackChoice.AUTO)
     val selectedAiStack: StateFlow<TechStackChoice> = _selectedAiStack.asStateFlow()
+
+    private val _selectedSector = MutableStateFlow(AuditSectorProfile.AUTO)
+    val selectedSector: StateFlow<AuditSectorProfile> = _selectedSector.asStateFlow()
+
+    private val _useAiScan = MutableStateFlow(true)
+    val useAiScan: StateFlow<Boolean> = _useAiScan.asStateFlow()
 
     private val _globalAiState = MutableStateFlow<AiStreamEvent?>(null)
     val globalAiState: StateFlow<AiStreamEvent?> = _globalAiState.asStateFlow()
@@ -90,10 +106,61 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     private val _hardeningOptions = MutableStateFlow(HardeningOptions())
     val hardeningOptions: StateFlow<HardeningOptions> = _hardeningOptions.asStateFlow()
 
-    val checkedChecklistIds: StateFlow<Set<String>> = repository.checkedChecklistIds
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+
+    private val _cloudAdminDocVerified = MutableStateFlow(false)
+    val isAdminAccessGranted: StateFlow<Boolean> = _cloudAdminDocVerified
+        .map { it || isCurrentUserAdmin }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
+            initialValue = isCurrentUserAdmin
+        )
+
+    private val _adminManuallyLocked = MutableStateFlow(false)
+    private val _adminOnboardingBypass = MutableStateFlow(false)
+    val adminOnboardingBypass: StateFlow<Boolean> = _adminOnboardingBypass.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            _cloudAdminDocVerified.value = cloudRepository.isAdminUidDocumentPresent(currentUserId)
+        }
+    }
+
+    val profileState: StateFlow<ProfileLoadState> = cloudRepository.observeUserProfile(currentUserId)
+        .map<UserAccount?, ProfileLoadState> { account ->
+            if (account == null) ProfileLoadState.NeedsOnboarding
+            else ProfileLoadState.Ready(account)
+        }
+        .catch { error ->
+            val root = unwrapFirestoreOrThrow(error)
+            Log.w(TAG, "Error observing user profile", root)
+            emit(ProfileLoadState.Error(root.localizedMessage ?: "Erreur lors du chargement du profil."))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = ProfileLoadState.Loading
+        )
+
+    val activeUser: StateFlow<UserAccount?> = profileState
+        .map { (it as? ProfileLoadState.Ready)?.account }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = null
+        )
+
+    val checkedChecklistIds: StateFlow<Set<String>> = cloudRepository.observeChecklist(currentUserId)
+        .catch { error ->
+            val root = unwrapFirestoreOrThrow(error)
+            Log.w(TAG, "Error observing checklist", root)
+            emit(emptySet())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptySet()
         )
 
@@ -106,10 +173,16 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     private val _historyQuery = MutableStateFlow("")
     val historyQuery: StateFlow<String> = _historyQuery.asStateFlow()
 
-    val historyReports: StateFlow<List<AuditReport>> = repository.allReports
+    val historyReports: StateFlow<List<AuditReport>> = cloudRepository.observeAudits(currentUserId)
+        .catch { error ->
+            val root = unwrapFirestoreOrThrow(error)
+            Log.w(TAG, "Error observing audit history", root)
+            _cloudSyncError.value = root.localizedMessage ?: "Impossible de synchroniser l'historique Cloud."
+            emit(emptyList())
+        }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
@@ -126,23 +199,60 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.WhileSubscribed(5000L),
         initialValue = emptyList()
     )
 
-    val activeUser: StateFlow<UserAccount?> = userRepository.activeUser
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = null
-        )
+    private val _ownerUnlockedUsername = MutableStateFlow<String?>(null)
+    val ownerAuthState: StateFlow<OwnerAuthState> = combine(
+        ownerConfigDao.observeConfig(),
+        _ownerUnlockedUsername
+    ) { config, unlockedName ->
+        when {
+            unlockedName != null -> OwnerAuthState.Unlocked(unlockedName)
+            config == null -> OwnerAuthState.NeedsSetup
+            else -> OwnerAuthState.Locked(config.username)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = OwnerAuthState.NeedsSetup
+    )
 
-    val registeredUsers: StateFlow<List<UserAccount>> = userRepository.allUsers
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+    val isAdminConsoleActive: StateFlow<Boolean> = combine(
+        isAdminAccessGranted,
+        ownerAuthState,
+        _adminManuallyLocked
+    ) { isCloudAdmin, ownerState, manuallyLocked ->
+        (isCloudAdmin && !manuallyLocked) || ownerState is OwnerAuthState.Unlocked
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = isCurrentUserAdmin
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val registeredUsers: StateFlow<List<UserAccount>> = combine(
+        isAdminAccessGranted,
+        isAdminConsoleActive
+    ) { isCloudAdmin, consoleActive ->
+        isCloudAdmin && consoleActive
+    }.flatMapLatest { allowAdminList ->
+        if (allowAdminList) {
+            cloudRepository.observeAllUsersForAdmin()
+                .catch { error ->
+                    val root = unwrapFirestoreOrThrow(error)
+                    Log.w(TAG, "Error observing admin directory", root)
+                    emit(emptyList())
+                }
+        } else {
+            activeUser.map { listOfNotNull(it) }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList()
+    )
 
     private val _ownerSearchQuery = MutableStateFlow("")
     val ownerSearchQuery: StateFlow<String> = _ownerSearchQuery.asStateFlow()
@@ -163,24 +273,8 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.WhileSubscribed(5000L),
         initialValue = emptyList()
-    )
-
-    private val _ownerUnlockedUsername = MutableStateFlow<String?>(null)
-    val ownerAuthState: StateFlow<OwnerAuthState> = combine(
-        userRepository.ownerConfig,
-        _ownerUnlockedUsername
-    ) { config, unlockedName ->
-        when {
-            unlockedName != null -> OwnerAuthState.Unlocked(unlockedName)
-            config == null -> OwnerAuthState.NeedsSetup
-            else -> OwnerAuthState.Locked(config.username)
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = OwnerAuthState.NeedsSetup
     )
 
     private val _authBusy = MutableStateFlow(false)
@@ -192,10 +286,16 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     private val _accountFeedback = MutableStateFlow<String?>(null)
     val accountFeedback: StateFlow<String?> = _accountFeedback.asStateFlow()
 
-    val targets: StateFlow<List<SecurityTarget>> = targetRepository.allTargets
+    val targets: StateFlow<List<SecurityTarget>> = cloudRepository.observeTargets(currentUserId)
+        .catch { error ->
+            val root = unwrapFirestoreOrThrow(error)
+            Log.w(TAG, "Error observing targets", root)
+            _cloudSyncError.value = root.localizedMessage ?: "Impossible de synchroniser les cibles."
+            emit(emptyList())
+        }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
@@ -203,11 +303,16 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     val selectedReportTriage: StateFlow<Map<String, FindingTriageStatus>> = _selectedReport
         .flatMapLatest { report ->
             if (report == null) flowOf(emptyMap())
-            else targetRepository.observeTriageForHost(report.host)
+            else cloudRepository.observeTriageForHost(currentUserId, report.host)
+                .catch { error ->
+                    val root = unwrapFirestoreOrThrow(error)
+                    Log.w(TAG, "Error observing triage", root)
+                    emit(emptyMap())
+                }
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyMap()
         )
 
@@ -228,6 +333,26 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _targetFeedback.value = null
     }
 
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun clearAccountFeedback() {
+        _accountFeedback.value = null
+    }
+
+    fun clearCloudError() {
+        _cloudSyncError.value = null
+    }
+
+    fun selectSectorProfile(profile: AuditSectorProfile) {
+        _selectedSector.value = profile
+    }
+
+    fun toggleUseAiScan(enabled: Boolean) {
+        _useAiScan.value = enabled
+    }
+
     fun addTarget(
         name: String,
         url: String,
@@ -239,11 +364,18 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _targetBusy.value = true
         _targetError.value = null
         viewModelScope.launch {
-            val res = targetRepository.addTarget(name, url, type, criticality, schedule)
+            val res = cloudRepository.addTarget(
+                userId = currentUserId,
+                name = name,
+                rawUrl = url,
+                type = type,
+                criticality = criticality,
+                schedule = schedule
+            )
             _targetBusy.value = false
             res.fold(
                 onSuccess = { created ->
-                    _targetFeedback.value = "Cible « ${created.name} » ajoutée au suivi."
+                    _targetFeedback.value = "Cible « ${created.name} » synchronisée dans le Cloud."
                 },
                 onFailure = { err ->
                     _targetError.value = err.message ?: "Impossible d'ajouter cette cible."
@@ -262,8 +394,13 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { verified ->
                     if (verified) {
-                        targetRepository.markTargetVerified(target, true)
-                        _targetFeedback.value = "Domaine ${target.host} vérifié avec succès."
+                        cloudRepository.markTargetVerified(currentUserId, target, true)
+                            .onSuccess {
+                                _targetFeedback.value = "Domaine ${target.host} vérifié avec succès."
+                            }
+                            .onFailure { err ->
+                                _targetError.value = err.message ?: "Erreur Cloud lors de la validation."
+                            }
                     } else {
                         _targetError.value =
                             "Jeton non détecté sur https://${target.host}/.well-known/213webguard.txt."
@@ -278,50 +415,69 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateTargetSchedule(target: SecurityTarget, schedule: ScanSchedule) {
         viewModelScope.launch {
-            targetRepository.updateTargetConfig(
+            cloudRepository.updateTargetConfig(
+                userId = currentUserId,
                 target = target,
                 type = target.type,
                 criticality = target.criticality,
                 schedule = schedule
+            ).fold(
+                onSuccess = { _targetFeedback.value = "Fréquence mise à jour : ${schedule.labelFr}." },
+                onFailure = { err -> _targetError.value = err.message ?: "Erreur de mise à jour." }
             )
-            _targetFeedback.value = "Fréquence mise à jour : ${schedule.labelFr}."
         }
     }
 
     fun deleteTarget(id: Long) {
+        val target = targets.value.firstOrNull { it.id == id } ?: return
         viewModelScope.launch {
-            targetRepository.deleteTarget(id)
-            _targetFeedback.value = "Cible retirée du portefeuille."
+            cloudRepository.deleteTarget(currentUserId, target.cloudId).fold(
+                onSuccess = { _targetFeedback.value = "Cible retirée du Cloud." },
+                onFailure = { err -> _targetError.value = err.message ?: "Suppression impossible." }
+            )
         }
     }
 
     fun pinCurrentReportAsTarget() {
         val report = _selectedReport.value ?: return
+        val resolvedSector = auditEngine.resolveEffectiveSector(report.host, _selectedSector.value)
+        val inferredType = when (resolvedSector) {
+            AuditSectorProfile.BANKING -> TargetType.BANKING
+            AuditSectorProfile.GOVERNMENT -> TargetType.GOVERNMENT
+            else -> TargetType.WEB_APP
+        }
+        val inferredCriticality = if (
+            resolvedSector == AuditSectorProfile.BANKING ||
+            resolvedSector == AuditSectorProfile.GOVERNMENT
+        ) {
+            TargetCriticality.CRITICAL
+        } else {
+            TargetCriticality.HIGH
+        }
         viewModelScope.launch {
-            targetRepository.pinReportAsTarget(report)
-            _targetFeedback.value = "Domaine ${report.host} ajouté aux Cibles."
+            cloudRepository.pinReportAsTarget(
+                userId = currentUserId,
+                report = report,
+                type = inferredType,
+                criticality = inferredCriticality
+            ).fold(
+                onSuccess = { _targetFeedback.value = "Domaine ${report.host} ajouté aux Cibles Cloud." },
+                onFailure = { err -> _targetError.value = err.message ?: "Impossible d'épingler la cible." }
+            )
         }
     }
 
     fun setFindingTriageStatus(host: String, findingId: String, status: FindingTriageStatus) {
         viewModelScope.launch {
-            targetRepository.setFindingStatus(host, findingId, status)
+            cloudRepository.setFindingStatus(currentUserId, host, findingId, status)
         }
-    }
-
-    fun clearAuthError() {
-        _authError.value = null
-    }
-
-    fun clearAccountFeedback() {
-        _accountFeedback.value = null
     }
 
     fun onOwnerSearchQueryChange(query: String) {
         _ownerSearchQuery.value = query
     }
 
-    fun registerUser(
+    fun saveUserProfile(
         fullName: String,
         email: String,
         phone: String,
@@ -333,7 +489,8 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _authBusy.value = true
         _authError.value = null
         viewModelScope.launch {
-            val result = userRepository.registerUser(
+            val result = cloudRepository.saveUserProfile(
+                userId = currentUserId,
                 fullName = fullName,
                 email = email,
                 phone = phone,
@@ -344,78 +501,13 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
             _authBusy.value = false
             result.fold(
                 onSuccess = {
-                    _activeTab.value = AppTab.SCANNER
-                    _accountFeedback.value = "Inscription enregistrée avec succès."
+                    _accountFeedback.value = "Coordonnées enregistrées dans Firebase Firestore."
                 },
                 onFailure = { err ->
-                    _authError.value = err.message ?: "Impossible d'enregistrer le compte."
+                    _authError.value = err.message ?: "Impossible d'enregistrer le profil."
                 }
             )
         }
-    }
-
-    fun loginByEmail(email: String) {
-        if (_authBusy.value) return
-        _authBusy.value = true
-        _authError.value = null
-        viewModelScope.launch {
-            val result = userRepository.loginByEmail(email)
-            _authBusy.value = false
-            result.fold(
-                onSuccess = {
-                    _activeTab.value = AppTab.SCANNER
-                },
-                onFailure = { err ->
-                    _authError.value = err.message ?: "Connexion impossible."
-                }
-            )
-        }
-    }
-
-    fun selectSavedUser(userId: Long) {
-        _authError.value = null
-        userRepository.selectUser(userId)
-        _activeTab.value = AppTab.SCANNER
-    }
-
-    fun updateActiveUserProfile(
-        fullName: String,
-        email: String,
-        phone: String,
-        organization: String,
-        city: String,
-        websiteUrl: String
-    ) {
-        val current = activeUser.value ?: return
-        if (_authBusy.value) return
-        _authBusy.value = true
-        _authError.value = null
-        viewModelScope.launch {
-            val result = userRepository.updateUserProfile(
-                id = current.id,
-                fullName = fullName,
-                email = email,
-                phone = phone,
-                organization = organization,
-                city = city,
-                websiteUrl = websiteUrl,
-                registeredAtMs = current.registeredAtMs
-            )
-            _authBusy.value = false
-            result.fold(
-                onSuccess = {
-                    _accountFeedback.value = "Coordonnées mises à jour."
-                },
-                onFailure = { err ->
-                    _authError.value = err.message ?: "Impossible de mettre à jour le profil."
-                }
-            )
-        }
-    }
-
-    fun logoutUser() {
-        _authError.value = null
-        userRepository.logoutUser()
     }
 
     fun setupOwnerCredentials(
@@ -427,22 +519,34 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _authBusy.value = true
         _authError.value = null
         viewModelScope.launch {
-            val result = userRepository.setupOwnerCredentials(
-                username = username,
-                password = password,
-                confirmPassword = confirmPassword
+            val cleanUser = username.trim()
+            val error = when {
+                cleanUser.length < 3 -> "Le nom d'utilisateur doit contenir au moins 3 caractères."
+                password.length < 6 -> "Le mot de passe propriétaire doit contenir au moins 6 caractères."
+                password != confirmPassword -> "La confirmation du mot de passe ne correspond pas."
+                else -> null
+            }
+            if (error != null) {
+                _authBusy.value = false
+                _authError.value = error
+                return@launch
+            }
+            val (saltB64, hashB64) = hashPassword(password)
+            ownerConfigDao.upsert(
+                OwnerConfigEntity(
+                    id = 1,
+                    username = cleanUser,
+                    passwordSaltBase64 = saltB64,
+                    passwordHashBase64 = hashB64,
+                    updatedAtMs = System.currentTimeMillis()
+                )
             )
             _authBusy.value = false
-            result.fold(
-                onSuccess = { ownerName ->
-                    _ownerUnlockedUsername.value = ownerName
-                    _activeTab.value = AppTab.ACCOUNT
-                    _accountFeedback.value = "Accès propriétaire configuré et déverrouillé."
-                },
-                onFailure = { err ->
-                    _authError.value = err.message ?: "Configuration impossible."
-                }
-            )
+            _ownerUnlockedUsername.value = cleanUser
+            _adminManuallyLocked.value = false
+            _adminOnboardingBypass.value = true
+            _activeTab.value = AppTab.ACCOUNT
+            _accountFeedback.value = "Accès admin ($cleanUser) configuré et déverrouillé."
         }
     }
 
@@ -451,20 +555,35 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _authBusy.value = true
         _authError.value = null
         viewModelScope.launch {
-            val result = userRepository.verifyOwnerCredentials(
-                username = username,
-                password = password
-            )
+            val config = ownerConfigDao.getConfig()
+            if (config == null) {
+                _authBusy.value = false
+                _authError.value = "Le compte administrateur doit d'abord être configuré."
+                return@launch
+            }
+            val cleanUser = username.trim()
+            if (cleanUser.isEmpty() || password.isEmpty()) {
+                _authBusy.value = false
+                _authError.value = "Saisissez votre nom administrateur et votre mot de passe."
+                return@launch
+            }
+            val matches = withContext(Dispatchers.Default) {
+                val expectedSalt = Base64.decode(config.passwordSaltBase64, Base64.NO_WRAP)
+                val expectedHash = Base64.decode(config.passwordHashBase64, Base64.NO_WRAP)
+                val candidateHash = deriveKey(password, expectedSalt)
+                MessageDigest.isEqual(candidateHash, expectedHash) &&
+                    config.username.equals(cleanUser, ignoreCase = true)
+            }
             _authBusy.value = false
-            result.fold(
-                onSuccess = { ownerName ->
-                    _ownerUnlockedUsername.value = ownerName
-                    _activeTab.value = AppTab.ACCOUNT
-                },
-                onFailure = { err ->
-                    _authError.value = err.message ?: "Échec de l'authentification propriétaire."
-                }
-            )
+            if (matches) {
+                _ownerUnlockedUsername.value = config.username
+                _adminManuallyLocked.value = false
+                _adminOnboardingBypass.value = true
+                _activeTab.value = AppTab.ACCOUNT
+                _accountFeedback.value = "Console Admin déverrouillée (${config.username})."
+            } else {
+                _authError.value = "Nom administrateur ou mot de passe incorrect."
+            }
         }
     }
 
@@ -477,32 +596,70 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _authBusy.value = true
         _authError.value = null
         viewModelScope.launch {
-            val result = userRepository.updateOwnerPassword(
-                currentPassword = currentPassword,
-                newPassword = newPassword,
-                confirmNewPassword = confirmNewPassword
+            val config = ownerConfigDao.getConfig()
+            if (config == null) {
+                _authBusy.value = false
+                _authError.value = "Configuration propriétaire introuvable."
+                return@launch
+            }
+            val validCurrent = withContext(Dispatchers.Default) {
+                val expectedSalt = Base64.decode(config.passwordSaltBase64, Base64.NO_WRAP)
+                val expectedHash = Base64.decode(config.passwordHashBase64, Base64.NO_WRAP)
+                val candidateHash = deriveKey(currentPassword, expectedSalt)
+                MessageDigest.isEqual(candidateHash, expectedHash)
+            }
+            val err = when {
+                !validCurrent -> "Le mot de passe actuel est incorrect."
+                newPassword.length < 6 -> "Le nouveau mot de passe doit contenir au moins 6 caractères."
+                newPassword != confirmNewPassword -> "Les nouveaux mots de passe ne correspondent pas."
+                else -> null
+            }
+            if (err != null) {
+                _authBusy.value = false
+                _authError.value = err
+                return@launch
+            }
+            val (saltB64, hashB64) = hashPassword(newPassword)
+            ownerConfigDao.upsert(
+                config.copy(
+                    passwordSaltBase64 = saltB64,
+                    passwordHashBase64 = hashB64,
+                    updatedAtMs = System.currentTimeMillis()
+                )
             )
             _authBusy.value = false
-            result.fold(
-                onSuccess = {
-                    _accountFeedback.value = "Mot de passe propriétaire modifié."
-                },
-                onFailure = { err ->
-                    _authError.value = err.message ?: "Modification impossible."
-                }
-            )
+            _accountFeedback.value = "Mot de passe propriétaire modifié."
         }
+    }
+
+    fun unlockCloudAdmin() {
+        if (!isAdminAccessGranted.value) return
+        _authError.value = null
+        _adminManuallyLocked.value = false
+        _adminOnboardingBypass.value = true
+        _activeTab.value = AppTab.ACCOUNT
+        _accountFeedback.value = "Console Administrateur déverrouillée."
+    }
+
+    fun returnToProfileOnboarding() {
+        _adminOnboardingBypass.value = false
     }
 
     fun logoutOwner() {
         _authError.value = null
         _ownerUnlockedUsername.value = null
+        _adminManuallyLocked.value = true
+        _adminOnboardingBypass.value = false
     }
 
     fun deleteRegisteredUser(userId: Long) {
+        val target = registeredUsers.value.firstOrNull { it.id == userId } ?: return
+        if (target.cloudId.isBlank()) return
         viewModelScope.launch {
-            userRepository.deleteUser(userId)
-            _accountFeedback.value = "Utilisateur supprimé de la base locale."
+            cloudRepository.deleteUserProfile(target.cloudId).fold(
+                onSuccess = { _accountFeedback.value = "Profil supprimé de Firestore." },
+                onFailure = { err -> _authError.value = err.message ?: "Suppression refusée." }
+            )
         }
     }
 
@@ -552,13 +709,17 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleChecklistItem(id: String) {
         val currentlyChecked = id in checkedChecklistIds.value
         viewModelScope.launch {
-            repository.setChecklistChecked(id = id, checked = !currentlyChecked)
+            cloudRepository.setChecklistChecked(
+                userId = currentUserId,
+                itemId = id,
+                checked = !currentlyChecked
+            )
         }
     }
 
     fun resetChecklist() {
         viewModelScope.launch {
-            repository.resetChecklist()
+            cloudRepository.resetChecklist(currentUserId)
         }
     }
 
@@ -617,12 +778,19 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _selectedReport.value = null
     }
 
-    fun runAudit(overrideUrl: String? = null) {
+    fun runAudit(
+        overrideUrl: String? = null,
+        overrideSector: AuditSectorProfile? = null
+    ) {
         val target = (overrideUrl ?: _urlInput.value).trim()
         if (_scanState.value is ScanUiState.Scanning) return
         if (overrideUrl != null) {
             _urlInput.value = overrideUrl
         }
+        if (overrideSector != null) {
+            _selectedSector.value = overrideSector
+        }
+        val sectorForRun = overrideSector ?: _selectedSector.value
         _scanState.value = ScanUiState.Scanning(
             url = target,
             currentStep = AuditStep.VALIDATING,
@@ -630,7 +798,24 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         viewModelScope.launch {
-            val result = auditEngine.runAudit(target) { step, index ->
+            val aiHook: (suspend (AuditReport, com.example.data.PassiveHtmlSignals, AuditSectorProfile) -> List<AuditFinding>)? =
+                if (_useAiScan.value) {
+                    { preliminaryReport, htmlSignals, effectiveSector ->
+                        aiRepository.discoverPassiveVulnerabilities(
+                            report = preliminaryReport,
+                            htmlSignals = htmlSignals,
+                            sectorProfile = effectiveSector
+                        )
+                    }
+                } else {
+                    null
+                }
+
+            val result = auditEngine.runAudit(
+                rawUrl = target,
+                sectorProfile = sectorForRun,
+                aiSurfaceAnalyzer = aiHook
+            ) { step, index ->
                 _scanState.value = ScanUiState.Scanning(
                     url = target,
                     currentStep = step,
@@ -639,13 +824,17 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { report ->
-                    val saved = repository.save(report)
-                    targetRepository.ensureTargetForReport(saved)
-                    targetRepository.syncRetestTriage(saved)
+                    val savedResult = cloudRepository.saveAudit(currentUserId, report)
+                    val savedReport = savedResult.getOrElse {
+                        _cloudSyncError.value = "Audit terminé mais non synchronisé dans le Cloud."
+                        report
+                    }
+                    cloudRepository.ensureTargetForReport(currentUserId, savedReport)
+                    cloudRepository.syncRetestTriage(currentUserId, savedReport)
                     resetAiStates()
                     _scanState.value = ScanUiState.Idle
                     _findingFilter.value = FindingFilter.ALL
-                    _selectedReport.value = saved
+                    _selectedReport.value = savedReport
                 },
                 onFailure = { error ->
                     _scanState.value = ScanUiState.Error(
@@ -657,8 +846,12 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteReport(id: Long) {
+        val target = historyReports.value.firstOrNull { it.id == id }
+        val cloudId = target?.cloudId ?: _selectedReport.value?.takeIf { it.id == id }?.cloudId
         viewModelScope.launch {
-            repository.deleteById(id)
+            if (!cloudId.isNullOrBlank()) {
+                cloudRepository.deleteAudit(currentUserId, cloudId)
+            }
             if (_selectedReport.value?.id == id) {
                 resetAiStates()
                 _selectedReport.value = null
@@ -668,7 +861,7 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearHistory() {
         viewModelScope.launch {
-            repository.clearAll()
+            cloudRepository.clearAudits(currentUserId)
         }
     }
 
@@ -691,5 +884,35 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
                 appendLine(aiSuccess)
             }
         }
+    }
+
+    private fun unwrapFirestoreOrThrow(error: Throwable): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        return firestoreError ?: error
+    }
+
+    private suspend fun hashPassword(password: String): Pair<String, String> = withContext(Dispatchers.Default) {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val hash = deriveKey(password, salt)
+        Base64.encodeToString(salt, Base64.NO_WRAP) to Base64.encodeToString(hash, Base64.NO_WRAP)
+    }
+
+    private fun deriveKey(password: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec)
+                .encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    companion object {
+        private const val PBKDF2_ITERATIONS = 120_000
+        private const val PBKDF2_KEY_BITS = 256
     }
 }

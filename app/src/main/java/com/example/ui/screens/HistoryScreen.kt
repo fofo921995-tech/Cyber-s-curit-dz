@@ -73,7 +73,7 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Vider l'historique ?") },
-            text = { Text("Tous les rapports enregistrés localement sur cet appareil seront supprimés.") },
+            text = { Text("Tous vos rapports enregistrés dans votre historique Cloud Firestore seront supprimés.") },
             confirmButton = {
                 TextButton(
                     onClick = {

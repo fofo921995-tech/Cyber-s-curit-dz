@@ -1,0 +1,347 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil utilisateur authentifié et ses coordonnées pour 213 WebGuard.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth (UID) du propriétaire du profil."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Nom complet de l'utilisateur."
+        },
+        "email": {
+          "type": "string",
+          "description": "Adresse e-mail de contact."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Numéro de téléphone."
+        },
+        "organization": {
+          "type": "string",
+          "description": "Organisation ou entreprise (optionnel)."
+        },
+        "city": {
+          "type": "string",
+          "description": "Ville ou wilaya."
+        },
+        "websiteUrl": {
+          "type": "string",
+          "description": "Site web principal (optionnel)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER"],
+          "description": "Rôle attribué côté client (toujours USER, immuable)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date de création serveur (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date de mise à jour serveur (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "fullName", "email", "phone", "city", "role", "createdAt", "updatedAt"]
+    },
+    "AuditReport": {
+      "title": "AuditReport",
+      "description": "Rapport d'audit passif OWASP / TLS / en-têtes HTTP.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID de l'utilisateur propriétaire."
+        },
+        "targetUrl": {
+          "type": "string",
+          "description": "URL cible analysée."
+        },
+        "finalUrl": {
+          "type": "string",
+          "description": "URL finale après redirections."
+        },
+        "host": {
+          "type": "string",
+          "description": "Nom d'hôte normalisé."
+        },
+        "timestampMs": {
+          "type": "integer",
+          "description": "Horodatage du scan en millisecondes."
+        },
+        "responseTimeMs": {
+          "type": "integer",
+          "description": "Temps de réponse HTTP en ms."
+        },
+        "httpStatusCode": {
+          "type": "integer",
+          "description": "Code statut HTTP reçu."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Score global sur 100."
+        },
+        "grade": {
+          "type": "string",
+          "description": "Note littérale (A+ à F)."
+        },
+        "redirectsHttps": {
+          "type": "boolean",
+          "description": "Indique si HTTP redirige vers HTTPS (optionnel)."
+        },
+        "hasSecurityTxt": {
+          "type": "boolean",
+          "description": "Présence de security.txt."
+        },
+        "tlsHttps": {
+          "type": "boolean",
+          "description": "Connexion HTTPS active."
+        },
+        "tlsProtocol": {
+          "type": "string",
+          "description": "Protocole TLS détecté (optionnel)."
+        },
+        "tlsCipherSuite": {
+          "type": "string",
+          "description": "Suite cryptographique TLS (optionnel)."
+        },
+        "tlsIssuer": {
+          "type": "string",
+          "description": "Émetteur du certificat (optionnel)."
+        },
+        "tlsSubject": {
+          "type": "string",
+          "description": "Sujet du certificat (optionnel)."
+        },
+        "tlsValidFromMs": {
+          "type": "integer",
+          "description": "Début de validité TLS en ms (optionnel)."
+        },
+        "tlsValidUntilMs": {
+          "type": "integer",
+          "description": "Expiration TLS en ms (optionnel)."
+        },
+        "tlsDaysRemaining": {
+          "type": "integer",
+          "description": "Jours restants avant expiration (optionnel)."
+        },
+        "tlsSanCount": {
+          "type": "integer",
+          "description": "Nombre de noms SAN."
+        },
+        "findings": {
+          "type": "array",
+          "description": "Liste bornée des constats d'audit."
+        },
+        "rawHeaders": {
+          "type": "array",
+          "description": "Liste bornée des en-têtes HTTP observés."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "targetUrl",
+        "finalUrl",
+        "host",
+        "timestampMs",
+        "responseTimeMs",
+        "httpStatusCode",
+        "score",
+        "grade",
+        "hasSecurityTxt",
+        "tlsHttps",
+        "tlsSanCount",
+        "findings",
+        "rawHeaders",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SecurityTarget": {
+      "title": "SecurityTarget",
+      "description": "Cible surveillée dans le portefeuille de sécurité.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID de l'utilisateur propriétaire."
+        },
+        "name": {
+          "type": "string",
+          "description": "Libellé de la cible."
+        },
+        "url": {
+          "type": "string",
+          "description": "URL HTTPS normalisée."
+        },
+        "host": {
+          "type": "string",
+          "description": "Domaine normalisé."
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["WEB_APP", "API", "SPA", "BANKING", "GOVERNMENT"],
+          "description": "Type d'application."
+        },
+        "criticality": {
+          "type": "string",
+          "enum": ["CRITICAL", "HIGH", "NORMAL"],
+          "description": "Criticité métier."
+        },
+        "schedule": {
+          "type": "string",
+          "enum": ["MANUAL", "WEEKLY", "MONTHLY"],
+          "description": "Fréquence d'audit."
+        },
+        "verificationToken": {
+          "type": "string",
+          "description": "Jeton de vérification de domaine."
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "Statut de vérification du domaine."
+        },
+        "lastScore": {
+          "type": "integer",
+          "description": "Dernier score d'audit (optionnel)."
+        },
+        "lastGrade": {
+          "type": "string",
+          "description": "Dernière note (optionnel)."
+        },
+        "lastCriticalCount": {
+          "type": "integer",
+          "description": "Nombre de failles critiques."
+        },
+        "lastScannedAtMs": {
+          "type": "integer",
+          "description": "Date du dernier scan en ms (optionnel)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "url",
+        "host",
+        "targetType",
+        "criticality",
+        "schedule",
+        "verificationToken",
+        "verified",
+        "lastCriticalCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FindingTriage": {
+      "title": "FindingTriage",
+      "description": "Statut de remédiation d'un constat sur un domaine.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID de l'utilisateur propriétaire."
+        },
+        "host": {
+          "type": "string",
+          "description": "Nom d'hôte normalisé."
+        },
+        "findingId": {
+          "type": "string",
+          "description": "Identifiant du constat."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "IN_PROGRESS", "FIXED", "ACCEPTED"],
+          "description": "Statut de triage."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "host", "findingId", "status", "createdAt", "updatedAt"]
+    },
+    "ChecklistItemState": {
+      "title": "ChecklistItemState",
+      "description": "État d'avancement d'un contrôle défensif de la checklist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID de l'utilisateur propriétaire."
+        },
+        "checked": {
+          "type": "boolean",
+          "description": "Contrôle validé."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "checked", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil utilisateur et coordonnées privées."
+    },
+    "/users/{userId}/audits/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditReport" },
+      "description": "Historique des rapports d'audit de l'utilisateur."
+    },
+    "/users/{userId}/targets/{targetId}": {
+      "schema": { "$ref": "#/entities/SecurityTarget" },
+      "description": "Cibles web surveillées par l'utilisateur."
+    },
+    "/users/{userId}/triage/{triageId}": {
+      "schema": { "$ref": "#/entities/FindingTriage" },
+      "description": "Statuts de triage des vulnérabilités par hôte."
+    },
+    "/users/{userId}/checklist/{itemId}": {
+      "schema": { "$ref": "#/entities/ChecklistItemState" },
+      "description": "Progression de la checklist de durcissement."
+    }
+  }
+}

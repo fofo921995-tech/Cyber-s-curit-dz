@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +23,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
@@ -54,7 +54,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,22 +70,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.OwnerAuthState
-import com.example.model.UserAccount
 import com.example.ui.theme.WebGuardColors
-
-private enum class GateMode(val labelFr: String) {
-    REGISTER("Inscription"),
-    OWNER("Propriétaire")
-}
 
 @Composable
 fun AuthGateScreen(
+    googleEmail: String,
+    googleDisplayName: String,
+    isAdminAccount: Boolean,
     ownerAuthState: OwnerAuthState,
-    existingUsers: List<UserAccount>,
     isBusy: Boolean,
     errorMessage: String?,
     onClearError: () -> Unit,
@@ -98,23 +92,21 @@ fun AuthGateScreen(
         city: String,
         websiteUrl: String
     ) -> Unit,
-    onLoginByEmail: (String) -> Unit,
-    onSelectSavedUser: (Long) -> Unit,
     onSetupOwner: (username: String, password: String, confirmPassword: String) -> Unit,
     onLoginOwner: (username: String, password: String) -> Unit,
+    onUnlockCloudAdmin: () -> Unit,
+    onGoogleSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var mode by rememberSaveable { mutableStateOf(GateMode.REGISTER) }
-    var returningUserMode by rememberSaveable { mutableStateOf(false) }
-
-    // User registration fields
-    var fullName by rememberSaveable { mutableStateOf("") }
-    var email by rememberSaveable { mutableStateOf("") }
+    var fullName by rememberSaveable(googleDisplayName) { mutableStateOf(googleDisplayName) }
+    var email by rememberSaveable(googleEmail) { mutableStateOf(googleEmail) }
     var phone by rememberSaveable { mutableStateOf("") }
     var organization by rememberSaveable { mutableStateOf("") }
     var city by rememberSaveable { mutableStateOf("") }
     var websiteUrl by rememberSaveable { mutableStateOf("") }
-    var loginEmail by rememberSaveable { mutableStateOf("") }
+    var selectedGateMode by rememberSaveable(isAdminAccount) {
+        mutableStateOf(if (isAdminAccount) 1 else 0)
+    }
 
     Box(
         modifier = modifier
@@ -130,26 +122,43 @@ fun AuthGateScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                GateHeaderBanner()
+                GateHeaderBanner(
+                    googleEmail = googleEmail,
+                    isAdminAccount = isAdminAccount,
+                    onUnlockCloudAdmin = onUnlockCloudAdmin,
+                    onGoogleSignOut = onGoogleSignOut
+                )
             }
 
             item {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    GateMode.entries.forEachIndexed { index, item ->
-                        SegmentedButton(
-                            selected = mode == item,
-                            onClick = {
-                                mode = item
-                                onClearError()
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = GateMode.entries.size
-                            ),
-                            modifier = Modifier.testTag("gate_mode_${item.name.lowercase()}")
-                        ) {
-                            Text(item.labelFr)
-                        }
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gate_mode_selector")
+                ) {
+                    SegmentedButton(
+                        selected = selectedGateMode == 0,
+                        onClick = {
+                            selectedGateMode = 0
+                            onClearError()
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = { Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("gate_mode_profile")
+                    ) {
+                        Text("Nouveau profil")
+                    }
+                    SegmentedButton(
+                        selected = selectedGateMode == 1,
+                        onClick = {
+                            selectedGateMode = 1
+                            onClearError()
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("gate_mode_admin")
+                    ) {
+                        Text("Accès Admin")
                     }
                 }
             }
@@ -180,300 +189,7 @@ fun AuthGateScreen(
                 }
             }
 
-            if (mode == GateMode.REGISTER) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-                        ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (returningUserMode) "Connexion utilisateur" else stringResource(R.string.registration_title),
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (returningUserMode) {
-                                            "Saisissez l'e-mail utilisé lors de votre inscription."
-                                        } else {
-                                            stringResource(R.string.registration_subtitle)
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (!returningUserMode) {
-                                OutlinedTextField(
-                                    value = fullName,
-                                    onValueChange = {
-                                        fullName = it
-                                        onClearError()
-                                    },
-                                    singleLine = true,
-                                    label = { Text("Nom complet *") },
-                                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_full_name_input")
-                                )
-
-                                OutlinedTextField(
-                                    value = email,
-                                    onValueChange = {
-                                        email = it
-                                        onClearError()
-                                    },
-                                    singleLine = true,
-                                    label = { Text("Adresse e-mail *") },
-                                    leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_email_input")
-                                )
-
-                                OutlinedTextField(
-                                    value = phone,
-                                    onValueChange = {
-                                        phone = it
-                                        onClearError()
-                                    },
-                                    singleLine = true,
-                                    label = { Text("Téléphone *") },
-                                    leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Phone,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_phone_input")
-                                )
-
-                                OutlinedTextField(
-                                    value = city,
-                                    onValueChange = {
-                                        city = it
-                                        onClearError()
-                                    },
-                                    singleLine = true,
-                                    label = { Text("Ville / Wilaya *") },
-                                    leadingIcon = { Icon(Icons.Rounded.LocationCity, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_city_input")
-                                )
-
-                                OutlinedTextField(
-                                    value = organization,
-                                    onValueChange = { organization = it },
-                                    singleLine = true,
-                                    label = { Text("Entreprise / Organisation (optionnel)") },
-                                    leadingIcon = { Icon(Icons.Rounded.Business, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_org_input")
-                                )
-
-                                OutlinedTextField(
-                                    value = websiteUrl,
-                                    onValueChange = { websiteUrl = it },
-                                    singleLine = true,
-                                    label = { Text("Site web principal (optionnel)") },
-                                    placeholder = { Text("exemple.dz") },
-                                    leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("reg_website_input")
-                                )
-
-                                Button(
-                                    onClick = {
-                                        onRegisterUser(
-                                            fullName,
-                                            email,
-                                            phone,
-                                            organization,
-                                            city,
-                                            websiteUrl
-                                        )
-                                    },
-                                    enabled = !isBusy,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp)
-                                        .testTag("reg_submit_button")
-                                ) {
-                                    if (isBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.PersonAdd, contentDescription = null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("S'inscrire et accéder au scanner")
-                                    }
-                                }
-                            } else {
-                                OutlinedTextField(
-                                    value = loginEmail,
-                                    onValueChange = {
-                                        loginEmail = it
-                                        onClearError()
-                                    },
-                                    singleLine = true,
-                                    label = { Text("Adresse e-mail inscrite") },
-                                    leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("login_email_input")
-                                )
-
-                                Button(
-                                    onClick = { onLoginByEmail(loginEmail) },
-                                    enabled = !isBusy,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp)
-                                        .testTag("login_email_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Se connecter")
-                                }
-                            }
-
-                            if (existingUsers.isNotEmpty() || returningUserMode) {
-                                TextButton(
-                                    onClick = {
-                                        returningUserMode = !returningUserMode
-                                        onClearError()
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.CenterHorizontally)
-                                        .testTag("toggle_returning_user_button")
-                                ) {
-                                    Text(
-                                        if (returningUserMode) "Créer un nouveau profil utilisateur"
-                                        else "Déjà inscrit sur cet appareil ? Se connecter"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (existingUsers.isNotEmpty() && returningUserMode) {
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Profils enregistrés sur cet appareil",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                existingUsers.take(5).forEach { user ->
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onSelectSavedUser(user.id) }
-                                            .testTag("saved_profile_${user.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Person,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = user.fullName,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = user.email,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Login,
-                                                contentDescription = "Ouvrir ce profil",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
+            if (selectedGateMode == 1) {
                 item {
                     OwnerAuthCard(
                         ownerAuthState = ownerAuthState,
@@ -483,17 +199,182 @@ fun AuthGateScreen(
                         onLoginOwner = onLoginOwner
                     )
                 }
+            } else {
+                item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.registration_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Complétez vos coordonnées une seule fois : votre profil est sauvegardé dans Cloud Firestore pour personnaliser vos rapports d'audit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = fullName,
+                            onValueChange = {
+                                fullName = it
+                                onClearError()
+                            },
+                            singleLine = true,
+                            label = { Text("Nom complet *") },
+                            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_full_name_input")
+                        )
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = {
+                                email = it
+                                onClearError()
+                            },
+                            singleLine = true,
+                            label = { Text("Adresse e-mail *") },
+                            leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_email_input")
+                        )
+
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = {
+                                phone = it
+                                onClearError()
+                            },
+                            singleLine = true,
+                            label = { Text("Téléphone *") },
+                            leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_phone_input")
+                        )
+
+                        OutlinedTextField(
+                            value = city,
+                            onValueChange = {
+                                city = it
+                                onClearError()
+                            },
+                            singleLine = true,
+                            label = { Text("Ville / Wilaya *") },
+                            leadingIcon = { Icon(Icons.Rounded.LocationCity, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_city_input")
+                        )
+
+                        OutlinedTextField(
+                            value = organization,
+                            onValueChange = { organization = it },
+                            singleLine = true,
+                            label = { Text("Entreprise / Organisation (optionnel)") },
+                            leadingIcon = { Icon(Icons.Rounded.Business, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_org_input")
+                        )
+
+                        OutlinedTextField(
+                            value = websiteUrl,
+                            onValueChange = { websiteUrl = it },
+                            singleLine = true,
+                            label = { Text("Site web principal (optionnel)") },
+                            placeholder = { Text("exemple.dz") },
+                            leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Done
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reg_website_input")
+                        )
+
+                        Button(
+                            onClick = {
+                                onRegisterUser(
+                                    fullName,
+                                    email,
+                                    phone,
+                                    organization,
+                                    city,
+                                    websiteUrl
+                                )
+                            },
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("reg_submit_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Enregistrer et accéder au scanner")
+                            }
+                        }
+                    }
+                }
+                }
             }
 
             item {
-                LocalStorageNoticeCard()
+                CloudStorageNoticeCard()
             }
         }
     }
 }
 
 @Composable
-private fun GateHeaderBanner() {
+private fun GateHeaderBanner(
+    googleEmail: String,
+    isAdminAccount: Boolean,
+    onUnlockCloudAdmin: () -> Unit,
+    onGoogleSignOut: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -502,39 +383,103 @@ private fun GateHeaderBanner() {
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier.size(50.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = WebGuardColors.semantic.success,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = googleEmail.ifBlank { "Compte Google connecté" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isAdminAccount) {
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Accès Administrateur Cloud activé",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Portail d'accès sécurisé & base utilisateurs",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+            if (isAdminAccount) {
+                Button(
+                    onClick = onUnlockCloudAdmin,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gate_unlock_cloud_admin_button")
+                ) {
+                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ouvrir la console Admin (Cloud)")
+                }
+            }
+
+            OutlinedButton(
+                onClick = onGoogleSignOut,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("switch_google_account_button")
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Changer de compte Google")
             }
         }
     }
@@ -581,15 +526,15 @@ fun OwnerAuthCard(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = if (isSetup) "Configuration Propriétaire" else "Connexion Propriétaire",
+                        text = if (isSetup) "Configuration Accès Admin" else "Connexion Accès Admin",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (isSetup) {
-                            "Définissez le mot de passe de l'espace propriétaire (hachage PBKDF2 local, aucun secret codé en dur)."
+                            "Première activation : le nom « faouzi » est pré-rempli. Saisissez et confirmez votre mot de passe administrateur (hachage PBKDF2 local sécurisé)."
                         } else {
-                            "Accédez à l'annuaire complet des utilisateurs inscrits."
+                            "Saisissez le nom administrateur (ex. faouzi) et votre mot de passe pour ouvrir la console."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -604,7 +549,7 @@ fun OwnerAuthCard(
                     onClearError()
                 },
                 singleLine = true,
-                label = { Text("Nom d'utilisateur propriétaire") },
+                label = { Text("Nom administrateur") },
                 leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 shape = RoundedCornerShape(14.dp),
@@ -692,7 +637,7 @@ fun OwnerAuthCard(
                     Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isSetup) "Configurer et ouvrir l'espace propriétaire" else "Déverrouiller l'espace propriétaire",
+                        text = if (isSetup) "Activer et ouvrir la console Admin" else "Accéder à la console Admin",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -702,7 +647,7 @@ fun OwnerAuthCard(
 }
 
 @Composable
-private fun LocalStorageNoticeCard() {
+private fun CloudStorageNoticeCard() {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = WebGuardColors.semantic.infoContainer.copy(alpha = 0.72f),
@@ -721,7 +666,7 @@ private fun LocalStorageNoticeCard() {
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = stringResource(R.string.local_db_notice),
+                text = "Vos données (profil, audits, cibles et suivi) sont isolées sous votre compte Google dans Cloud Firestore.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )

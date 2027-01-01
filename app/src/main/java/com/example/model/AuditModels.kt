@@ -62,6 +62,7 @@ data class ResponseHeaderEntry(
 
 data class AuditReport(
     val id: Long = 0,
+    val cloudId: String = "",
     val targetUrl: String,
     val finalUrl: String,
     val host: String,
@@ -91,6 +92,7 @@ enum class AuditStep(val labelFr: String) {
     TLS_HANDSHAKE("Inspection du certificat TLS"),
     HEADERS_ANALYSIS("Analyse des en-têtes défensifs HTTP"),
     COOKIES_SECURITY_TXT("Contrôle des cookies et security.txt"),
+    AI_ANALYSIS("Analyse IA des failles"),
     SCORING("Calcul du score et des recommandations")
 }
 
@@ -162,6 +164,7 @@ data class HardeningOptions(
 
 data class UserAccount(
     val id: Long = 0,
+    val cloudId: String = "",
     val fullName: String,
     val email: String,
     val phone: String,
@@ -171,16 +174,32 @@ data class UserAccount(
     val registeredAtMs: Long
 )
 
+sealed interface ProfileLoadState {
+    data object Loading : ProfileLoadState
+    data object NeedsOnboarding : ProfileLoadState
+    data class Ready(val account: UserAccount) : ProfileLoadState
+    data class Error(val message: String) : ProfileLoadState
+}
+
 sealed interface OwnerAuthState {
     data object NeedsSetup : OwnerAuthState
     data class Locked(val configuredUsername: String) : OwnerAuthState
     data class Unlocked(val username: String) : OwnerAuthState
 }
 
+enum class AuditSectorProfile(val labelFr: String, val standardLabel: String) {
+    AUTO("Auto", "Détection auto"),
+    STANDARD("Web standard", "OWASP 2025"),
+    BANKING("Banque", "PCI-DSS / DORA"),
+    GOVERNMENT("Gouvernement", "ANSSI / .gov")
+}
+
 enum class TargetType(val labelFr: String) {
     WEB_APP("App Web"),
     API("API / REST"),
-    SPA("SPA / Front")
+    SPA("SPA / Front"),
+    BANKING("Banque / Finance"),
+    GOVERNMENT("Gouvernement / Public")
 }
 
 enum class TargetCriticality(val labelFr: String) {
@@ -204,6 +223,7 @@ enum class FindingTriageStatus(val labelFr: String) {
 
 data class SecurityTarget(
     val id: Long = 0,
+    val cloudId: String = "",
     val name: String,
     val url: String,
     val host: String,

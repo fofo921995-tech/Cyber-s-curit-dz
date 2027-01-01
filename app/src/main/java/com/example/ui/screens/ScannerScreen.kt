@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Cookie
@@ -47,12 +48,14 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,6 +65,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.AuditReport
+import com.example.model.AuditSectorProfile
 import com.example.model.AuditStep
 import com.example.model.ScanUiState
 import com.example.ui.components.GradeBadge
@@ -95,9 +100,11 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.WebGuardColors
 
 private val QuickExamples = listOf(
+    "service-public.fr",
+    "usa.gov",
+    "ecb.europa.eu",
+    "mf.gov.dz",
     "mozilla.org",
-    "wikipedia.org",
-    "github.com",
     "cloudflare.com"
 )
 
@@ -105,11 +112,17 @@ private val QuickExamples = listOf(
 fun ScannerScreen(
     urlInput: String,
     scanState: ScanUiState,
+    selectedSector: AuditSectorProfile,
+    useAiScan: Boolean,
+    isAdminAccess: Boolean = false,
     recentReports: List<AuditReport>,
     onUrlChange: (String) -> Unit,
+    onSelectSector: (AuditSectorProfile) -> Unit,
+    onToggleAiScan: (Boolean) -> Unit,
     onStartScan: (String?) -> Unit,
     onOpenReport: (AuditReport) -> Unit,
     onViewAllHistory: () -> Unit,
+    onOpenAdmin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -124,7 +137,10 @@ fun ScannerScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                BrandTopRow()
+                BrandTopRow(
+                    isAdminAccess = isAdminAccess,
+                    onOpenAdmin = onOpenAdmin
+                )
             }
 
             item {
@@ -135,7 +151,11 @@ fun ScannerScreen(
                 UrlScanInputCard(
                     urlInput = urlInput,
                     scanState = scanState,
+                    selectedSector = selectedSector,
+                    useAiScan = useAiScan,
                     onUrlChange = onUrlChange,
+                    onSelectSector = onSelectSector,
+                    onToggleAiScan = onToggleAiScan,
                     onSubmit = {
                         focusManager.clearFocus()
                         onStartScan(null)
@@ -206,13 +226,19 @@ fun ScannerScreen(
 }
 
 @Composable
-private fun BrandTopRow() {
+private fun BrandTopRow(
+    isAdminAccess: Boolean,
+    onOpenAdmin: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -236,34 +262,67 @@ private fun BrandTopRow() {
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Audit web passif",
+                    text = "Audit web mondial · Sites, banques & gouvernements",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = WebGuardColors.semantic.successContainer,
-            border = BorderStroke(1.dp, WebGuardColors.semantic.success.copy(alpha = 0.35f))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            if (isAdminAccess) {
+                Surface(
+                    onClick = onOpenAdmin,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("scanner_admin_shortcut_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AdminPanelSettings,
+                            contentDescription = "Accès Admin",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Admin",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = WebGuardColors.semantic.successContainer,
+                border = BorderStroke(1.dp, WebGuardColors.semantic.success.copy(alpha = 0.35f))
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.VerifiedUser,
-                    contentDescription = null,
-                    tint = WebGuardColors.semantic.success,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = "Défensif",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = WebGuardColors.semantic.onSuccessContainer
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VerifiedUser,
+                        contentDescription = null,
+                        tint = WebGuardColors.semantic.success,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Défensif",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = WebGuardColors.semantic.onSuccessContainer
+                    )
+                }
             }
         }
     }
@@ -337,7 +396,11 @@ private fun HeroBannerCard() {
 private fun UrlScanInputCard(
     urlInput: String,
     scanState: ScanUiState,
+    selectedSector: AuditSectorProfile,
+    useAiScan: Boolean,
     onUrlChange: (String) -> Unit,
+    onSelectSector: (AuditSectorProfile) -> Unit,
+    onToggleAiScan: (Boolean) -> Unit,
     onSubmit: () -> Unit,
     onQuickExampleClick: (String) -> Unit
 ) {
@@ -471,6 +534,35 @@ private fun UrlScanInputCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
+                    text = "Profil de protection mondial (${selectedSector.standardLabel})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AuditSectorProfile.entries.forEach { profile ->
+                        FilterChip(
+                            selected = selectedSector == profile,
+                            onClick = { onSelectSector(profile) },
+                            enabled = !isScanning,
+                            label = {
+                                Text(
+                                    text = profile.labelFr,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.testTag("sector_chip_${profile.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
                     text = stringResource(R.string.quick_examples),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -499,6 +591,57 @@ private fun UrlScanInputCard(
                             modifier = Modifier.testTag("quick_chip_${domain.replace('.', '_')}")
                         )
                     }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(
+                    1.dp,
+                    if (useAiScan) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (useAiScan) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Détection approfondie par IA",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Corrélation OWASP 2025, CSP, formulaires & scripts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = useAiScan,
+                        onCheckedChange = onToggleAiScan,
+                        enabled = !isScanning,
+                        modifier = Modifier.testTag("toggle_ai_scan_switch")
+                    )
                 }
             }
 

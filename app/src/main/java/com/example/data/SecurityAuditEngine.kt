@@ -3,6 +3,7 @@ package com.example.data
 import com.example.model.AuditCategory
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
+import com.example.model.AuditSectorProfile
 import com.example.model.AuditSeverity
 import com.example.model.AuditStep
 import com.example.model.ResponseHeaderEntry
@@ -25,6 +26,16 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
+data class PassiveHtmlSignals(
+    val contentType: String? = null,
+    val generatorMeta: String? = null,
+    val inlineScriptCount: Int = 0,
+    val externalScriptNoSriCount: Int = 0,
+    val httpMixedLinkCount: Int = 0,
+    val formsWithoutCsrfHint: Int = 0,
+    val iframeCount: Int = 0
+)
+
 class SecurityAuditEngine {
 
     private val publicOnlyDns = object : Dns {
@@ -43,17 +54,19 @@ class SecurityAuditEngine {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .dns(publicOnlyDns)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
+        .retryOnConnectionFailure(true)
         .build()
 
     suspend fun runAudit(
         rawUrl: String,
+        sectorProfile: AuditSectorProfile = AuditSectorProfile.AUTO,
+        aiSurfaceAnalyzer: (suspend (AuditReport, PassiveHtmlSignals, AuditSectorProfile) -> List<AuditFinding>)? = null,
         onStep: (AuditStep, Int) -> Unit
     ): Result<AuditReport> = withContext(Dispatchers.IO) {
         try {
@@ -160,7 +173,69 @@ class SecurityAuditEngine {
             findings.add(evaluateExceptionalConditions(statusCode, headers))
             findings.add(evaluateSecurityTxt(securityTxtFound))
 
-            onStep(AuditStep.SCORING, 5)
+            val effectiveSector = resolveEffectiveSector(finalUrl.host, sectorProfile)
+            when (effectiveSector) {
+                AuditSectorProfile.BANKING -> {
+                    findings.addAll(
+                        evaluateBankingCompliance(
+                            isHttps = isHttps,
+                            tls = tlsDetails,
+                            headers = headers
+                        )
+                    )
+                }
+                AuditSectorProfile.GOVERNMENT -> {
+                    findings.addAll(
+                        evaluateGovernmentCompliance(
+                            isHttps = isHttps,
+                            redirectsToHttps = redirectsToHttps,
+                            hasSecurityTxt = securityTxtFound,
+                            headers = headers
+                        )
+                    )
+                }
+                else -> Unit
+            }
+
+            onStep(AuditStep.SCORING, 6)
+            val preliminaryScore = calculateScore(findings, isHttps, tlsDetails)
+            val preliminaryReport = AuditReport(
+                targetUrl = target.httpsUrl.toString(),
+                finalUrl = finalUrl.toString(),
+                host = finalUrl.host,
+                timestampMs = System.currentTimeMillis(),
+                responseTimeMs = elapsedMs,
+                httpStatusCode = statusCode,
+                score = preliminaryScore,
+                grade = scoreToGrade(preliminaryScore),
+                redirectsHttpToHttps = redirectsToHttps,
+                hasSecurityTxt = securityTxtFound,
+                tls = tlsDetails,
+                findings = findings,
+                rawHeaders = rawHeaderEntries
+            )
+
+            if (aiSurfaceAnalyzer != null) {
+                onStep(AuditStep.AI_ANALYSIS, 5)
+                val aiFindings = try {
+                    aiSurfaceAnalyzer.invoke(preliminaryReport, primaryOutcome.htmlSignals, effectiveSector)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (aiFindings.isNotEmpty()) {
+                    val existingIds = findings.mapTo(mutableSetOf()) { it.id }
+                    aiFindings.take(6).forEach { aiFinding ->
+                        if (aiFinding.id !in existingIds) {
+                            findings.add(aiFinding)
+                            existingIds.add(aiFinding.id)
+                        }
+                    }
+                }
+            }
+
+            onStep(AuditStep.SCORING, 6)
             val score = calculateScore(findings, isHttps, tlsDetails)
             val grade = scoreToGrade(score)
 
@@ -169,22 +244,14 @@ class SecurityAuditEngine {
             )
 
             Result.success(
-                AuditReport(
-                    targetUrl = target.httpsUrl.toString(),
-                    finalUrl = finalUrl.toString(),
-                    host = finalUrl.host,
-                    timestampMs = System.currentTimeMillis(),
-                    responseTimeMs = elapsedMs,
-                    httpStatusCode = statusCode,
+                preliminaryReport.copy(
                     score = score,
                     grade = grade,
-                    redirectsHttpToHttps = redirectsToHttps,
-                    hasSecurityTxt = securityTxtFound,
-                    tls = tlsDetails,
-                    findings = sortedFindings,
-                    rawHeaders = rawHeaderEntries
+                    findings = sortedFindings
                 )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: UnknownHostException) {
             Result.failure(IOException("Impossible de résoudre ce domaine. Vérifiez l'URL ou votre connexion."))
         } catch (e: IllegalArgumentException) {
@@ -198,25 +265,34 @@ class SecurityAuditEngine {
         }
     }
 
-    private data class FetchOutcome(val response: Response, val tlsError: String? = null)
+    private data class RedirectFetchResult(
+        val response: Response,
+        val htmlSignals: PassiveHtmlSignals
+    )
+
+    private data class FetchOutcome(
+        val response: Response,
+        val htmlSignals: PassiveHtmlSignals,
+        val tlsError: String? = null
+    )
 
     private fun fetchWithSafeRedirects(startUrl: HttpUrl, allowHttpFallback: Boolean): FetchOutcome {
         return try {
-            val response = followRedirectsSafely(startUrl)
-            FetchOutcome(response = response, tlsError = null)
+            val fetched = followRedirectsSafely(startUrl)
+            FetchOutcome(response = fetched.response, htmlSignals = fetched.htmlSignals, tlsError = null)
         } catch (e: SSLHandshakeException) {
             if (allowHttpFallback && startUrl.isHttps) {
                 val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
-                val httpResp = followRedirectsSafely(httpUrl)
-                FetchOutcome(response = httpResp, tlsError = e.message ?: "Certificat TLS rejeté")
+                val fetched = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = fetched.response, htmlSignals = fetched.htmlSignals, tlsError = e.message ?: "Certificat TLS rejeté")
             } else {
                 throw e
             }
         } catch (e: SSLPeerUnverifiedException) {
             if (allowHttpFallback && startUrl.isHttps) {
                 val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
-                val httpResp = followRedirectsSafely(httpUrl)
-                FetchOutcome(response = httpResp, tlsError = "Nom d'hôte TLS non vérifié")
+                val fetched = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = fetched.response, htmlSignals = fetched.htmlSignals, tlsError = "Nom d'hôte TLS non vérifié")
             } else {
                 throw e
             }
@@ -225,17 +301,17 @@ class SecurityAuditEngine {
                 e.message?.contains("interne", true) != true && e.message?.contains("bloqué", true) != true
             ) {
                 val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
-                val httpResp = followRedirectsSafely(httpUrl)
-                FetchOutcome(response = httpResp, tlsError = "HTTPS indisponible sur le port 443")
+                val fetched = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = fetched.response, htmlSignals = fetched.htmlSignals, tlsError = "HTTPS indisponible sur le port 443")
             } else {
                 throw e
             }
         }
     }
 
-    private fun followRedirectsSafely(initialUrl: HttpUrl): Response {
+    private fun followRedirectsSafely(initialUrl: HttpUrl): RedirectFetchResult {
         var currentUrl = initialUrl
-        repeat(5) {
+        repeat(8) {
             if (!UrlValidator.isPublicHostName(currentUrl.host)) {
                 throw IllegalArgumentException("Redirection bloquée vers une adresse locale ou privée.")
             }
@@ -244,6 +320,7 @@ class SecurityAuditEngine {
                 .get()
                 .header("User-Agent", "213WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
                 .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+                .header("Accept-Language", "fr,en;q=0.9,ar;q=0.8")
                 .build()
 
             val response = client.newCall(req).execute()
@@ -264,12 +341,71 @@ class SecurityAuditEngine {
                 }
                 currentUrl = nextUrl
             } else {
-                // Close body immediately: we only inspect headers and TLS metadata.
+                val signals = extractPassiveHtmlSignals(response)
                 response.body?.close()
-                return response
+                return RedirectFetchResult(response = response, htmlSignals = signals)
             }
         }
-        throw IOException("Trop de redirections HTTP successives (limite de 5 atteinte).")
+        throw IOException("Trop de redirections HTTP successives (limite de 8 atteinte).")
+    }
+
+    private fun extractPassiveHtmlSignals(response: Response): PassiveHtmlSignals {
+        val contentType = response.header("Content-Type")?.take(80)
+        if (contentType == null || (!contentType.contains("html", ignoreCase = true) &&
+                !contentType.contains("xhtml", ignoreCase = true))
+        ) {
+            return PassiveHtmlSignals(contentType = contentType)
+        }
+        return try {
+            val body = response.body ?: return PassiveHtmlSignals(contentType = contentType)
+            val source = body.source()
+            source.request(16_384)
+            val snippet = source.buffer.clone().readUtf8(minOf(source.buffer.size, 16_384L))
+            val generator = Regex(
+                """<meta[^>]+name=["']generator["'][^>]+content=["']([^"']{1,80})["']""",
+                RegexOption.IGNORE_CASE
+            ).find(snippet)?.groupValues?.getOrNull(1)?.trim()
+                ?: Regex(
+                    """<meta[^>]+content=["']([^"']{1,80})["'][^>]+name=["']generator["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(snippet)?.groupValues?.getOrNull(1)?.trim()
+
+            val inlineScripts = Regex("""<script(?![^>]*\bsrc=)[^>]*>""", RegexOption.IGNORE_CASE)
+                .findAll(snippet).count()
+            val externalScriptTags = Regex("""<script[^>]*\bsrc=["'][^"']+["'][^>]*>""", RegexOption.IGNORE_CASE)
+                .findAll(snippet).toList()
+            val externalNoSri = externalScriptTags.count { tag ->
+                !tag.value.contains("integrity=", ignoreCase = true) &&
+                    (tag.value.contains("http://", ignoreCase = true) ||
+                        tag.value.contains("https://", ignoreCase = true) ||
+                        tag.value.contains("src=\"//", ignoreCase = true))
+            }
+            val httpLinks = Regex("""(?:src|href)=["']http://[^"']+["']""", RegexOption.IGNORE_CASE)
+                .findAll(snippet).count()
+            val formMatches = Regex("""<form\b[\s\S]{0,600}?(?:</form>|$)""", RegexOption.IGNORE_CASE)
+                .findAll(snippet).toList()
+            val formsWithoutCsrf = formMatches.count { form ->
+                val text = form.value
+                text.contains("method=\"post\"", ignoreCase = true) &&
+                    !text.contains("csrf", ignoreCase = true) &&
+                    !text.contains("_token", ignoreCase = true) &&
+                    !text.contains("authenticity_token", ignoreCase = true)
+            }
+            val iframeCount = Regex("""<iframe\b""", RegexOption.IGNORE_CASE)
+                .findAll(snippet).count()
+
+            PassiveHtmlSignals(
+                contentType = contentType,
+                generatorMeta = generator,
+                inlineScriptCount = inlineScripts,
+                externalScriptNoSriCount = externalNoSri,
+                httpMixedLinkCount = httpLinks,
+                formsWithoutCsrfHint = formsWithoutCsrf,
+                iframeCount = iframeCount
+            )
+        } catch (_: Exception) {
+            PassiveHtmlSignals(contentType = contentType)
+        }
     }
 
     private fun checkHttpToHttpsRedirect(httpUrl: HttpUrl): Boolean? {
@@ -1794,6 +1930,198 @@ class SecurityAuditEngine {
                 pointsDelta = 0
             )
         }
+    }
+
+    fun resolveEffectiveSector(host: String, requested: AuditSectorProfile): AuditSectorProfile {
+        if (requested != AuditSectorProfile.AUTO) return requested
+        val h = host.lowercase(Locale.ROOT)
+        val isGovDomain = Regex("(^|\\.)(gov|gouv|gob|gv|go|govt|mil|fed)(\\.[a-z]{2,4})?$").containsMatchIn(h) ||
+            h.endsWith(".europa.eu") ||
+            h.endsWith(".un.org") ||
+            h.endsWith(".admin.ch") ||
+            h.endsWith(".gc.ca") ||
+            h.endsWith(".overheid.nl") ||
+            h.contains("service-public") ||
+            h.contains("gouvernement") ||
+            h.contains("government")
+        if (isGovDomain) return AuditSectorProfile.GOVERNMENT
+
+        val isBankDomain = h.endsWith(".bank") ||
+            h.endsWith(".insurance") ||
+            listOf(
+                "bank", "banque", "banco", "banca", "banorte", "barclays", "hsbc",
+                "bnp", "jpmorgan", "citibank", "ubs", "credit", "bourse", "treasury",
+                "worldbank", "ecb.europa", "imf.org", "baridimob", "satim", "cnep",
+                "bna.dz", "bea.dz", "bdl.dz", "badr", "poste.dz"
+            ).any { it in h }
+        if (isBankDomain) return AuditSectorProfile.BANKING
+
+        return AuditSectorProfile.STANDARD
+    }
+
+    private fun evaluateBankingCompliance(
+        isHttps: Boolean,
+        tls: TlsDetails,
+        headers: okhttp3.Headers
+    ): List<AuditFinding> {
+        val findings = mutableListOf<AuditFinding>()
+        val cipher = tls.cipherSuite.orEmpty().uppercase(Locale.ROOT)
+        val strongAead = (tls.protocol == "TLSv1.3" || tls.protocol == "TLSv1.2") &&
+            ("GCM" in cipher || "CHACHA20" in cipher) &&
+            (tls.protocol == "TLSv1.3" || "ECDHE" in cipher)
+
+        findings += AuditFinding(
+            id = "bank_pci_tls_cipher",
+            title = if (isHttps && strongAead) {
+                "[Banque] Cryptographie TLS conforme PCI-DSS v4.0"
+            } else {
+                "[Banque] Suite TLS/AEAD à durcir (PCI-DSS / DORA)"
+            },
+            headerName = "PCI-DSS / TLS AEAD",
+            category = AuditCategory.TRANSPORT,
+            severity = when {
+                !isHttps -> AuditSeverity.CRITICAL
+                strongAead -> AuditSeverity.PASS
+                else -> AuditSeverity.HIGH
+            },
+            summary = if (isHttps && strongAead) {
+                "Confidentialité persistante (Forward Secrecy) et chiffrement AEAD vérifiés (${tls.protocol})."
+            } else {
+                "Les services bancaires exigent TLS 1.2/1.3 avec ECDHE + AES-GCM ou CHACHA20."
+            },
+            details = "Pour la protection des comptes bancaires et transactions mondiales (PCI-DSS v4.0 / DORA), seules les suites cryptographiques modernes à confidentialité persistante (ECDHE) et authentifiées (AEAD) doivent être acceptées.",
+            detectedValue = "${tls.protocol ?: "HTTP"} · ${tls.cipherSuite ?: "aucune suite"}",
+            recommendation = "Désactivez les suites CBC et RSA statique ; imposez TLS 1.3 et ECDHE-AES-GCM / CHACHA20.",
+            headerSnippet = "TLSv1.3 + ECDHE-ECDSA-AES256-GCM-SHA384",
+            nginxSnippet = "ssl_protocols TLSv1.2 TLSv1.3;\nssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305;\nssl_prefer_server_ciphers on;",
+            apacheSnippet = "SSLProtocol -all +TLSv1.2 +TLSv1.3\nSSLCipherSuite ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256",
+            pointsDelta = if (!isHttps || !strongAead) -6 else 0
+        )
+
+        val hsts = headers["Strict-Transport-Security"].orEmpty()
+        val hstsMaxAge = Regex("max-age\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(hsts)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val hasPreload = hsts.contains("preload", ignoreCase = true) &&
+            hsts.contains("includeSubDomains", ignoreCase = true) &&
+            hstsMaxAge >= 31_536_000L
+
+        findings += AuditFinding(
+            id = "bank_hsts_preload",
+            title = if (isHttps && hasPreload) {
+                "[Banque] HSTS Preload actif contre le SSL-stripping"
+            } else {
+                "[Banque] HSTS Preload recommandé pour domaine bancaire"
+            },
+            headerName = "HSTS Preload",
+            category = AuditCategory.HEADERS,
+            severity = if (isHttps && hasPreload) AuditSeverity.PASS else AuditSeverity.MEDIUM,
+            summary = if (isHttps && hasPreload) {
+                "max-age >= 1 an avec includeSubDomains et preload configurés."
+            } else {
+                "Un portail financier doit inclure includeSubDomains et preload dans HSTS."
+            },
+            details = "L'inscription HSTS Preload protège même la toute première connexion client contre les attaques d'interception réseau (Wi-Fi publics, proxies malveillants).",
+            detectedValue = hsts.ifBlank { "HSTS absent" },
+            recommendation = "Définissez max-age=31536000; includeSubDomains; preload et vérifiez l'éligibilité sur hstspreload.org.",
+            headerSnippet = "Strict-Transport-Security: max-age=63072000; includeSubDomains; preload",
+            nginxSnippet = "add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains; preload\" always;",
+            apacheSnippet = "Header always set Strict-Transport-Security \"max-age=63072000; includeSubDomains; preload\"",
+            pointsDelta = if (!isHttps || !hasPreload) -3 else 0
+        )
+
+        val cache = headers["Cache-Control"].orEmpty().lowercase(Locale.ROOT)
+        val hasNoStore = "no-store" in cache || "private" in cache
+        findings += AuditFinding(
+            id = "bank_session_cache",
+            title = if (hasNoStore) {
+                "[Banque] Mise en cache de session bloquée"
+            } else {
+                "[Banque] Cache-Control no-store recommandé"
+            },
+            headerName = "Cache-Control",
+            category = AuditCategory.DATA_LEAK,
+            severity = if (hasNoStore) AuditSeverity.PASS else AuditSeverity.LOW,
+            summary = if (hasNoStore) {
+                "Cache-Control empêche la rétention des écrans sensibles."
+            } else {
+                "Aucun Cache-Control: no-store détecté sur la réponse observée."
+            },
+            details = "Sur un espace bancaire authentifié, Cache-Control: no-store, no-cache évite qu'un poste partagé ou proxy intermédiaire ne conserve des relevés en cache.",
+            detectedValue = headers["Cache-Control"] ?: "Non déclaré",
+            recommendation = "Imposez Cache-Control: no-store, no-cache, must-revalidate sur toutes les routes connectées et API financières.",
+            headerSnippet = "Cache-Control: no-store, no-cache, must-revalidate, private",
+            nginxSnippet = "add_header Cache-Control \"no-store, no-cache, must-revalidate, private\" always;",
+            apacheSnippet = "Header always set Cache-Control \"no-store, no-cache, must-revalidate, private\"",
+            pointsDelta = 0
+        )
+
+        return findings
+    }
+
+    private fun evaluateGovernmentCompliance(
+        isHttps: Boolean,
+        redirectsToHttps: Boolean?,
+        hasSecurityTxt: Boolean,
+        headers: okhttp3.Headers
+    ): List<AuditFinding> {
+        val findings = mutableListOf<AuditFinding>()
+        val xfo = headers["X-Frame-Options"].orEmpty().uppercase(Locale.ROOT)
+        val csp = headers["Content-Security-Policy"].orEmpty().lowercase(Locale.ROOT)
+        val antiClickjacking = "DENY" in xfo || "SAMEORIGIN" in xfo || "frame-ancestors" in csp
+
+        findings += AuditFinding(
+            id = "gov_sovereign_portal_shield",
+            title = if (isHttps && antiClickjacking && redirectsToHttps != false) {
+                "[Gouvernement] Portail public protégé (HTTPS & anti-iframe)"
+            } else {
+                "[Gouvernement] Protection souveraine du portail à renforcer"
+            },
+            headerName = "ANSSI / .gov Shield",
+            category = AuditCategory.CLICKJACKING,
+            severity = when {
+                !isHttps -> AuditSeverity.CRITICAL
+                !antiClickjacking -> AuditSeverity.HIGH
+                else -> AuditSeverity.PASS
+            },
+            summary = if (isHttps && antiClickjacking) {
+                "Transport HTTPS et protection contre l'usurpation par iframe actifs."
+            } else {
+                "Un site administratif ou ministériel doit bloquer l'intégration en iframe et imposer HTTPS."
+            },
+            details = "Les portails gouvernementaux mondiaux (.gov, .gouv, .gov.dz, ministères) sont ciblés par l'hameçonnage et le clickjacking. L'isolation stricte protège les démarches citoyennes.",
+            detectedValue = "HTTPS=$isHttps · Redirection=$redirectsToHttps · XFO=${xfo.ifBlank { "absent" }}",
+            recommendation = "Activez X-Frame-Options: DENY (ou CSP frame-ancestors 'none'), HSTS et une redirection 301 stricte vers HTTPS.",
+            headerSnippet = "X-Frame-Options: DENY\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'",
+            nginxSnippet = "add_header X-Frame-Options \"DENY\" always;\nadd_header Content-Security-Policy \"default-src 'self'; frame-ancestors 'none'\" always;",
+            apacheSnippet = "Header always set X-Frame-Options \"DENY\"\nHeader always set Content-Security-Policy \"default-src 'self'; frame-ancestors 'none'\"",
+            pointsDelta = if (!isHttps || !antiClickjacking) -5 else 0
+        )
+
+        findings += AuditFinding(
+            id = "gov_security_txt_rfc9116",
+            title = if (hasSecurityTxt) {
+                "[Gouvernement] Canal CERT / security.txt publié (RFC 9116)"
+            } else {
+                "[Gouvernement] security.txt manquant pour divulgation responsable"
+            },
+            headerName = "RFC 9116 security.txt",
+            category = AuditCategory.DISCLOSURE,
+            severity = if (hasSecurityTxt) AuditSeverity.PASS else AuditSeverity.MEDIUM,
+            summary = if (hasSecurityTxt) {
+                "Le fichier /.well-known/security.txt facilite le signalement au CERT."
+            } else {
+                "Les services publics doivent publier un point de contact sécurité officiel."
+            },
+            details = "Conformément aux référentiels internationaux (CISA BOD 20-01, ANSSI, RFC 9116), /.well-known/security.txt permet aux chercheurs et partenaires de signaler rapidement une vulnérabilité.",
+            detectedValue = if (hasSecurityTxt) "Présent" else "Absent",
+            recommendation = "Publiez /.well-known/security.txt avec Contact:, Expires:, Canonical: et Encryption: (clé PGP du CSIRT).",
+            headerSnippet = "Contact: mailto:cert@institution.gov\nExpires: 2027-12-31T23:59:59.000Z",
+            nginxSnippet = "location = /.well-known/security.txt {\n  default_type text/plain;\n}",
+            apacheSnippet = "# Placer le fichier signé dans .well-known/security.txt",
+            pointsDelta = if (!hasSecurityTxt) -3 else 0
+        )
+
+        return findings
     }
 
     private fun calculateScore(findings: List<AuditFinding>, isHttps: Boolean, tls: TlsDetails): Int {

@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'fo.fo921995@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTimestampField(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+             data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
+             data.role is string && data.role == 'USER' &&
+             (!('organization' in data) || (data.organization is string && data.organization.size() <= 120)) &&
+             (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 250)) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidAuditReport(data, userId) {
+      return data.userId is string &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.targetUrl is string && data.targetUrl.size() >= 1 && data.targetUrl.size() <= 500 &&
+             data.finalUrl is string && data.finalUrl.size() >= 1 && data.finalUrl.size() <= 500 &&
+             data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
+             data.timestampMs is int && data.timestampMs >= 0 &&
+             data.responseTimeMs is int && data.responseTimeMs >= 0 &&
+             data.httpStatusCode is int && data.httpStatusCode >= 0 && data.httpStatusCode <= 999 &&
+             data.score is int && data.score >= 0 && data.score <= 100 &&
+             data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 8 &&
+             (!('redirectsHttps' in data) || data.redirectsHttps is bool) &&
+             data.hasSecurityTxt is bool &&
+             data.tlsHttps is bool &&
+             (!('tlsProtocol' in data) || (data.tlsProtocol is string && data.tlsProtocol.size() <= 64)) &&
+             (!('tlsCipherSuite' in data) || (data.tlsCipherSuite is string && data.tlsCipherSuite.size() <= 128)) &&
+             (!('tlsIssuer' in data) || (data.tlsIssuer is string && data.tlsIssuer.size() <= 256)) &&
+             (!('tlsSubject' in data) || (data.tlsSubject is string && data.tlsSubject.size() <= 256)) &&
+             (!('tlsValidFromMs' in data) || (data.tlsValidFromMs is int && data.tlsValidFromMs >= 0)) &&
+             (!('tlsValidUntilMs' in data) || (data.tlsValidUntilMs is int && data.tlsValidUntilMs >= 0)) &&
+             (!('tlsDaysRemaining' in data) || data.tlsDaysRemaining is int) &&
+             data.tlsSanCount is int && data.tlsSanCount >= 0 && data.tlsSanCount <= 1000 &&
+             data.findings is list && data.findings.size() <= 40 &&
+             (data.findings.size() == 0 || data.findings[0] is map) &&
+             data.rawHeaders is list && data.rawHeaders.size() <= 80 &&
+             (data.rawHeaders.size() == 0 || data.rawHeaders[0] is map) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidSecurityTarget(data, userId) {
+      return data.userId is string &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 500 &&
+             data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
+             data.targetType is string && data.targetType in ['WEB_APP', 'API', 'SPA', 'BANKING', 'GOVERNMENT'] &&
+             data.criticality is string && data.criticality in ['CRITICAL', 'HIGH', 'NORMAL'] &&
+             data.schedule is string && data.schedule in ['MANUAL', 'WEEKLY', 'MONTHLY'] &&
+             data.verificationToken is string && data.verificationToken.size() >= 8 && data.verificationToken.size() <= 80 &&
+             data.verified is bool &&
+             (!('lastScore' in data) || (data.lastScore is int && data.lastScore >= 0 && data.lastScore <= 100)) &&
+             (!('lastGrade' in data) || (data.lastGrade is string && data.lastGrade.size() >= 1 && data.lastGrade.size() <= 8)) &&
+             data.lastCriticalCount is int && data.lastCriticalCount >= 0 && data.lastCriticalCount <= 200 &&
+             (!('lastScannedAtMs' in data) || (data.lastScannedAtMs is int && data.lastScannedAtMs >= 0)) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidFindingTriage(data, userId) {
+      return data.userId is string &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.host is string && data.host.size() >= 1 && data.host.size() <= 255 &&
+             data.findingId is string && data.findingId.size() >= 1 && data.findingId.size() <= 128 &&
+             data.status is string && data.status in ['OPEN', 'IN_PROGRESS', 'FIXED', 'ACCEPTED'] &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidChecklistState(data, userId) {
+      return data.userId is string &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.checked is bool &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    // --- Admin Collection (read-only lookup) ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // --- User Profiles & User-Scoped Subcollections ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'fullName', 'email', 'phone', 'city', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'organization', 'city', 'websiteUrl', 'role', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       isOwner(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'phone', 'organization', 'city', 'websiteUrl', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // 1. Audit Reports
+      match /audits/{auditId} {
+        allow get: if isOwner(userId) && isValidId(auditId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(auditId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'targetUrl', 'finalUrl', 'host', 'timestampMs', 'responseTimeMs',
+                           'httpStatusCode', 'score', 'grade', 'hasSecurityTxt', 'tlsHttps',
+                           'tlsSanCount', 'findings', 'rawHeaders', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'targetUrl', 'finalUrl', 'host', 'timestampMs', 'responseTimeMs',
+                           'httpStatusCode', 'score', 'grade', 'redirectsHttps', 'hasSecurityTxt',
+                           'tlsHttps', 'tlsProtocol', 'tlsCipherSuite', 'tlsIssuer', 'tlsSubject',
+                           'tlsValidFromMs', 'tlsValidUntilMs', 'tlsDaysRemaining', 'tlsSanCount',
+                           'findings', 'rawHeaders', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAuditReport(incoming(), userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(auditId);
+      }
+
+      // 2. Monitored Targets
+      match /targets/{targetId} {
+        allow get: if isOwner(userId) && isValidId(targetId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(targetId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'url', 'host', 'targetType', 'criticality',
+                           'schedule', 'verificationToken', 'verified', 'lastCriticalCount',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'url', 'host', 'targetType', 'criticality',
+                           'schedule', 'verificationToken', 'verified', 'lastScore', 'lastGrade',
+                           'lastCriticalCount', 'lastScannedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSecurityTarget(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(targetId) &&
+                         isValidSecurityTarget(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().host == existing().host &&
+                         incoming().verificationToken == existing().verificationToken &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'targetType', 'criticality', 'schedule', 'verified',
+                           'lastScore', 'lastGrade', 'lastCriticalCount', 'lastScannedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(targetId);
+      }
+
+      // 3. Finding Triage States
+      match /triage/{triageId} {
+        allow get: if isOwner(userId) && isValidId(triageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(triageId) &&
+                         incoming().keys().hasAll(['userId', 'host', 'findingId', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'host', 'findingId', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidFindingTriage(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(triageId) &&
+                         isValidFindingTriage(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().host == existing().host &&
+                         incoming().findingId == existing().findingId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(triageId);
+      }
+
+      // 4. Hardening Checklist States
+      match /checklist/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll(['userId', 'checked', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'checked', 'createdAt', 'updatedAt']) &&
+                         isValidChecklistState(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidChecklistState(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+    }
+  }
+}

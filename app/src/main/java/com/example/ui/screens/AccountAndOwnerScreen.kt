@@ -80,6 +80,9 @@ import com.example.ui.theme.WebGuardColors
 
 @Composable
 fun AccountAndOwnerScreen(
+    googleEmail: String,
+    isAdminAccess: Boolean,
+    isAdminConsoleActive: Boolean,
     activeUser: UserAccount?,
     ownerAuthState: OwnerAuthState,
     filteredUsers: List<UserAccount>,
@@ -100,6 +103,8 @@ fun AccountAndOwnerScreen(
         websiteUrl: String
     ) -> Unit,
     onLogoutUser: () -> Unit,
+    onReturnToOnboarding: () -> Unit,
+    onUnlockCloudAdmin: () -> Unit,
     onSetupOwner: (username: String, password: String, confirmPassword: String) -> Unit,
     onLoginOwner: (username: String, password: String) -> Unit,
     onUpdateOwnerPassword: (current: String, next: String, confirm: String) -> Unit,
@@ -140,7 +145,7 @@ fun AccountAndOwnerScreen(
             onDismissRequest = { userPendingDelete = null },
             title = { Text("Supprimer cet utilisateur ?") },
             text = {
-                Text("Les coordonnées de ${target.fullName} (${target.email}) seront supprimées de la base locale.")
+                Text("Les coordonnées de ${target.fullName} (${target.email}) seront supprimées de Cloud Firestore.")
             },
             confirmButton = {
                 TextButton(
@@ -173,12 +178,16 @@ fun AccountAndOwnerScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Compte & Propriétaire",
+                        text = if (isAdminAccess) "Compte & Console Admin" else "Compte & Propriétaire",
                         style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Gérez vos coordonnées utilisateur et l'administration de 213 WebGuard.",
+                        text = if (isAdminAccess) {
+                            "Accès Administrateur Cloud activé : gérez votre profil et l'annuaire global."
+                        } else {
+                            "Gérez vos coordonnées utilisateur et le verrouillage propriétaire."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -266,14 +275,75 @@ fun AccountAndOwnerScreen(
             if (activeUser != null) {
                 item {
                     ActiveUserProfileCard(
+                        googleEmail = googleEmail,
                         user = activeUser,
                         onEdit = { showEditProfileDialog = true },
                         onLogout = onLogoutUser
                     )
                 }
+            } else {
+                item {
+                    AdminSessionGoogleCard(
+                        googleEmail = googleEmail,
+                        onCompleteProfile = onReturnToOnboarding,
+                        onLogoutGoogle = onLogoutUser
+                    )
+                }
             }
 
-            if (ownerAuthState !is OwnerAuthState.Unlocked) {
+            if (!isAdminConsoleActive) {
+                if (isAdminAccess) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Accès Administrateur Cloud",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Compte Google autorisé : $googleEmail",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = onUnlockCloudAdmin,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("unlock_cloud_admin_button")
+                                ) {
+                                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Ouvrir la console Admin")
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     OwnerAuthCard(
                         ownerAuthState = ownerAuthState,
@@ -284,9 +354,16 @@ fun AccountAndOwnerScreen(
                     )
                 }
             } else {
+                val adminDisplayLabel = when {
+                    ownerAuthState is OwnerAuthState.Unlocked -> ownerAuthState.username
+                    isAdminAccess && googleEmail.isNotBlank() -> "$googleEmail (Admin Cloud)"
+                    else -> "Administrateur"
+                }
                 item {
                     OwnerDashboardHeaderCard(
-                        ownerUsername = ownerAuthState.username,
+                        ownerUsername = adminDisplayLabel,
+                        isCloudAdmin = isAdminAccess,
+                        canChangePassword = ownerAuthState is OwnerAuthState.Unlocked,
                         totalUsersCount = totalUsersCount,
                         totalScansCount = totalScansCount,
                         onChangePassword = { showChangePasswordDialog = true },
@@ -302,6 +379,26 @@ fun AccountAndOwnerScreen(
                         },
                         onLogoutOwner = onLogoutOwner
                     )
+                }
+
+                if (!isAdminAccess) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = WebGuardColors.semantic.infoContainer.copy(alpha = 0.78f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+                        ) {
+                            Text(
+                                text = "Console Admin locale active ($adminDisplayLabel). Pour lister tous les comptes dans Cloud Firestore, connectez-vous également avec le compte Google administrateur autorisé.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
                 }
 
                 item {
@@ -345,7 +442,7 @@ fun AccountAndOwnerScreen(
                         ) {
                             Text(
                                 text = if (totalUsersCount == 0) {
-                                    "Aucun utilisateur inscrit pour le moment sur cet appareil."
+                                    "Aucun profil enregistré accessible pour cet e-mail."
                                 } else {
                                     "Aucun utilisateur ne correspond à « $ownerSearchQuery »."
                                 },
@@ -386,6 +483,7 @@ fun AccountAndOwnerScreen(
 
 @Composable
 private fun ActiveUserProfileCard(
+    googleEmail: String,
     user: UserAccount,
     onEdit: () -> Unit,
     onLogout: () -> Unit
@@ -428,9 +526,15 @@ private fun ActiveUserProfileCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Inscrit le ${formatAuditTimestamp(user.registeredAtMs)}",
+                            text = if (googleEmail.isNotBlank()) {
+                                "Cloud Google : $googleEmail"
+                            } else {
+                                "Inscrit le ${formatAuditTimestamp(user.registeredAtMs)}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -466,7 +570,69 @@ private fun ActiveUserProfileCard(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Se déconnecter de ce profil")
+                Text("Se déconnecter du compte Google")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSessionGoogleCard(
+    googleEmail: String,
+    onCompleteProfile: () -> Unit,
+    onLogoutGoogle: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Session Google : ${googleEmail.ifBlank { "Connecté" }}",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Vous êtes connecté en mode Administrateur sans profil utilisateur dédié.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCompleteProfile,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("complete_profile_from_admin_button")
+                ) {
+                    Text("Créer profil")
+                }
+                OutlinedButton(
+                    onClick = onLogoutGoogle,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("logout_google_from_admin_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Déconnexion")
+                }
             }
         }
     }
@@ -475,6 +641,8 @@ private fun ActiveUserProfileCard(
 @Composable
 private fun OwnerDashboardHeaderCard(
     ownerUsername: String,
+    isCloudAdmin: Boolean,
+    canChangePassword: Boolean,
     totalUsersCount: Int,
     totalScansCount: Int,
     onChangePassword: () -> Unit,
@@ -500,7 +668,10 @@ private fun OwnerDashboardHeaderCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.AdminPanelSettings,
                         contentDescription = null,
@@ -510,14 +681,16 @@ private fun OwnerDashboardHeaderCard(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "Espace Propriétaire",
+                            text = if (isCloudAdmin) "Console Administrateur" else "Espace Propriétaire",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Connecté en tant que : $ownerUsername",
+                            text = "Connecté : $ownerUsername",
                             style = MaterialTheme.typography.bodySmall,
-                            color = WebGuardColors.semantic.success
+                            color = WebGuardColors.semantic.success,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -553,16 +726,18 @@ private fun OwnerDashboardHeaderCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
-                    onClick = onChangePassword,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("change_owner_password_button")
-                ) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Mot de passe")
+                if (canChangePassword) {
+                    OutlinedButton(
+                        onClick = onChangePassword,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("change_owner_password_button")
+                    ) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mot de passe")
+                    }
                 }
                 Button(
                     onClick = onExportUsers,
@@ -574,7 +749,7 @@ private fun OwnerDashboardHeaderCard(
                 ) {
                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Exporter")
+                    Text("Exporter l'annuaire")
                 }
             }
         }
