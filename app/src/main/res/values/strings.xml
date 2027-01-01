@@ -28,4 +28,10 @@
     <string name="delete_item_description">Supprimer l\'audit</string>
     <string name="guide_title">Guide défensif OWASP</string>
     <string name="guide_subtitle">Bonnes pratiques pour renforcer la sécurité HTTP et TLS d\'un site web.</string>
+    <string name="tab_account">Compte</string>
+    <string name="registration_title">Inscription requise</string>
+    <string name="registration_subtitle">Renseignez vos coordonnées pour accéder aux outils d\'audit 213 WebGuard.</string>
+    <string name="owner_access_title">Accès Propriétaire</string>
+    <string name="local_db_notice">Stockage local sécurisé sur cet appareil (Room). Aucun mot de passe n\'est codé en dur.</string>
 </resources>
+

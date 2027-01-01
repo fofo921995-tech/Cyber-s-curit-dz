@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
+import androidx.room.Update
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -14,7 +15,12 @@ import com.example.model.AuditCategory
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
 import com.example.model.AuditSeverity
+import com.example.model.FindingTriageStatus
 import com.example.model.ResponseHeaderEntry
+import com.example.model.ScanSchedule
+import com.example.model.SecurityTarget
+import com.example.model.TargetCriticality
+import com.example.model.TargetType
 import com.example.model.TlsDetails
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -80,14 +86,132 @@ interface ChecklistDao {
     suspend fun clearAll()
 }
 
+@Entity(tableName = "registered_users")
+data class UserEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fullName: String,
+    val email: String,
+    val phone: String,
+    val organization: String,
+    val city: String,
+    val websiteUrl: String,
+    val registeredAtMs: Long
+)
+
+@Dao
+interface UserDao {
+    @Query("SELECT * FROM registered_users ORDER BY registeredAtMs DESC")
+    fun observeAll(): Flow<List<UserEntity>>
+
+    @Query("SELECT * FROM registered_users WHERE LOWER(email) = LOWER(:email) LIMIT 1")
+    suspend fun findByEmail(email: String): UserEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(user: UserEntity): Long
+
+    @Update
+    suspend fun update(user: UserEntity)
+
+    @Query("DELETE FROM registered_users WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Entity(tableName = "owner_config")
+data class OwnerConfigEntity(
+    @PrimaryKey val id: Int = 1,
+    val username: String,
+    val passwordSaltBase64: String,
+    val passwordHashBase64: String,
+    val updatedAtMs: Long
+)
+
+@Dao
+interface OwnerConfigDao {
+    @Query("SELECT * FROM owner_config WHERE id = 1 LIMIT 1")
+    fun observeConfig(): Flow<OwnerConfigEntity?>
+
+    @Query("SELECT * FROM owner_config WHERE id = 1 LIMIT 1")
+    suspend fun getConfig(): OwnerConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(config: OwnerConfigEntity)
+}
+
+@Entity(tableName = "security_targets")
+data class SecurityTargetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val url: String,
+    val host: String,
+    val type: String,
+    val criticality: String,
+    val schedule: String,
+    val verificationToken: String,
+    val isVerified: Boolean,
+    val lastScore: Int?,
+    val lastGrade: String?,
+    val lastCriticalCount: Int,
+    val lastScannedAtMs: Long?,
+    val createdAtMs: Long
+)
+
+@Dao
+interface TargetDao {
+    @Query("SELECT * FROM security_targets ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<SecurityTargetEntity>>
+
+    @Query("SELECT * FROM security_targets WHERE LOWER(host) = LOWER(:host) LIMIT 1")
+    suspend fun findByHost(host: String): SecurityTargetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: SecurityTargetEntity): Long
+
+    @Update
+    suspend fun update(entity: SecurityTargetEntity)
+
+    @Query("DELETE FROM security_targets WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Entity(tableName = "finding_triage", primaryKeys = ["host", "findingId"])
+data class FindingTriageEntity(
+    val host: String,
+    val findingId: String,
+    val status: String,
+    val updatedAtMs: Long
+)
+
+@Dao
+interface FindingTriageDao {
+    @Query("SELECT * FROM finding_triage WHERE LOWER(host) = LOWER(:host)")
+    fun observeByHost(host: String): Flow<List<FindingTriageEntity>>
+
+    @Query("SELECT * FROM finding_triage WHERE LOWER(host) = LOWER(:host)")
+    suspend fun getByHost(host: String): List<FindingTriageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: FindingTriageEntity)
+}
+
 @Database(
-    entities = [AuditRecordEntity::class, ChecklistStateEntity::class],
-    version = 2,
+    entities = [
+        AuditRecordEntity::class,
+        ChecklistStateEntity::class,
+        UserEntity::class,
+        OwnerConfigEntity::class,
+        SecurityTargetEntity::class,
+        FindingTriageEntity::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class AuditDatabase : RoomDatabase() {
     abstract fun auditDao(): AuditDao
     abstract fun checklistDao(): ChecklistDao
+    abstract fun userDao(): UserDao
+    abstract fun ownerConfigDao(): OwnerConfigDao
+    abstract fun targetDao(): TargetDao
+    abstract fun findingTriageDao(): FindingTriageDao
 
     companion object {
         @Volatile
@@ -101,6 +225,73 @@ abstract class AuditDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `registered_users` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `fullName` TEXT NOT NULL,
+                        `email` TEXT NOT NULL,
+                        `phone` TEXT NOT NULL,
+                        `organization` TEXT NOT NULL,
+                        `city` TEXT NOT NULL,
+                        `websiteUrl` TEXT NOT NULL,
+                        `registeredAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `owner_config` (
+                        `id` INTEGER NOT NULL,
+                        `username` TEXT NOT NULL,
+                        `passwordSaltBase64` TEXT NOT NULL,
+                        `passwordHashBase64` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `security_targets` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `host` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `criticality` TEXT NOT NULL,
+                        `schedule` TEXT NOT NULL,
+                        `verificationToken` TEXT NOT NULL,
+                        `isVerified` INTEGER NOT NULL,
+                        `lastScore` INTEGER,
+                        `lastGrade` TEXT,
+                        `lastCriticalCount` INTEGER NOT NULL,
+                        `lastScannedAtMs` INTEGER,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `finding_triage` (
+                        `host` TEXT NOT NULL,
+                        `findingId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`host`, `findingId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AuditDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -108,12 +299,54 @@ abstract class AuditDatabase : RoomDatabase() {
                     AuditDatabase::class.java,
                     "webguard_audit.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
+}
+
+fun SecurityTargetEntity.toDomain(): SecurityTarget {
+    return SecurityTarget(
+        id = id,
+        name = name,
+        url = url,
+        host = host,
+        type = runCatching { TargetType.valueOf(type) }.getOrDefault(TargetType.WEB_APP),
+        criticality = runCatching { TargetCriticality.valueOf(criticality) }.getOrDefault(TargetCriticality.NORMAL),
+        schedule = runCatching { ScanSchedule.valueOf(schedule) }.getOrDefault(ScanSchedule.MANUAL),
+        verificationToken = verificationToken,
+        isVerified = isVerified,
+        lastScore = lastScore,
+        lastGrade = lastGrade,
+        lastCriticalCount = lastCriticalCount,
+        lastScannedAtMs = lastScannedAtMs,
+        createdAtMs = createdAtMs
+    )
+}
+
+fun SecurityTarget.toEntity(): SecurityTargetEntity {
+    return SecurityTargetEntity(
+        id = id,
+        name = name,
+        url = url,
+        host = host,
+        type = type.name,
+        criticality = criticality.name,
+        schedule = schedule.name,
+        verificationToken = verificationToken,
+        isVerified = isVerified,
+        lastScore = lastScore,
+        lastGrade = lastGrade,
+        lastCriticalCount = lastCriticalCount,
+        lastScannedAtMs = lastScannedAtMs,
+        createdAtMs = createdAtMs
+    )
+}
+
+fun FindingTriageEntity.toStatus(): FindingTriageStatus {
+    return runCatching { FindingTriageStatus.valueOf(status) }.getOrDefault(FindingTriageStatus.OPEN)
 }
 
 object AuditCodec {

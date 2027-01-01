@@ -320,6 +320,45 @@ class SecurityAuditEngine {
         }
     }
 
+    suspend fun verifyTargetOwnership(rawUrl: String, expectedToken: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            try {
+                val validation = UrlValidator.validate(rawUrl)
+                if (validation is UrlValidationResult.Invalid) {
+                    return@withContext Result.failure(IllegalArgumentException(validation.errorMessageFr))
+                }
+                val valid = validation as UrlValidationResult.Valid
+                val verifyUrl = valid.httpsUrl.newBuilder()
+                    .encodedPath("/.well-known/213webguard.txt")
+                    .query(null)
+                    .fragment(null)
+                    .build()
+                val req = Request.Builder()
+                    .url(verifyUrl)
+                    .get()
+                    .header("User-Agent", "213WebGuard-PassiveAuditor/1.0 (+ownership-verify)")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.success(false)
+                    }
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    if (contentType.contains("html")) {
+                        return@withContext Result.success(false)
+                    }
+                    val body = resp.body ?: return@withContext Result.success(false)
+                    val source = body.source()
+                    source.request(2048)
+                    val preview = source.buffer.clone().readUtf8(minOf(source.buffer.size, 2048L))
+                    Result.success(preview.contains(expectedToken, ignoreCase = false))
+                }
+            } catch (e: Exception) {
+                Result.failure(
+                    IOException("Vérification impossible : ${e.localizedMessage ?: "erreur réseau"}")
+                )
+            }
+        }
+
     private fun extractTlsDetails(response: Response, isHttps: Boolean): TlsDetails {
         if (!isHttps) {
             return TlsDetails(

@@ -108,8 +108,10 @@ data class GuideTopic(
 
 enum class AppTab(val labelFr: String) {
     SCANNER("Scanner"),
+    TARGETS("Cibles"),
     HISTORY("Historique"),
-    GUIDE("Guide")
+    GUIDE("Guide"),
+    ACCOUNT("Compte")
 }
 
 enum class FindingFilter(val labelFr: String) {
@@ -156,5 +158,64 @@ data class HardeningOptions(
     val enablePermissionsPolicy: Boolean = true,
     val enableCoopCorp: Boolean = true,
     val hideServerTokens: Boolean = true
+)
+
+data class UserAccount(
+    val id: Long = 0,
+    val fullName: String,
+    val email: String,
+    val phone: String,
+    val organization: String,
+    val city: String,
+    val websiteUrl: String,
+    val registeredAtMs: Long
+)
+
+sealed interface OwnerAuthState {
+    data object NeedsSetup : OwnerAuthState
+    data class Locked(val configuredUsername: String) : OwnerAuthState
+    data class Unlocked(val username: String) : OwnerAuthState
+}
+
+enum class TargetType(val labelFr: String) {
+    WEB_APP("App Web"),
+    API("API / REST"),
+    SPA("SPA / Front")
+}
+
+enum class TargetCriticality(val labelFr: String) {
+    CRITICAL("Critique"),
+    HIGH("Élevée"),
+    NORMAL("Normale")
+}
+
+enum class ScanSchedule(val labelFr: String) {
+    MANUAL("Manuel"),
+    WEEKLY("Hebdo"),
+    MONTHLY("Mensuel")
+}
+
+enum class FindingTriageStatus(val labelFr: String) {
+    OPEN("Ouvert"),
+    IN_PROGRESS("En cours"),
+    FIXED("Corrigé"),
+    ACCEPTED("Accepté")
+}
+
+data class SecurityTarget(
+    val id: Long = 0,
+    val name: String,
+    val url: String,
+    val host: String,
+    val type: TargetType,
+    val criticality: TargetCriticality,
+    val schedule: ScanSchedule,
+    val verificationToken: String,
+    val isVerified: Boolean,
+    val lastScore: Int?,
+    val lastGrade: String?,
+    val lastCriticalCount: Int,
+    val lastScannedAtMs: Long?,
+    val createdAtMs: Long
 )
 

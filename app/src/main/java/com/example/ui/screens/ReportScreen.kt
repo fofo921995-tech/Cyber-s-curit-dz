@@ -70,11 +70,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.R
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
 import com.example.model.AuditSeverity
 import com.example.model.FindingFilter
+import com.example.model.FindingTriageStatus
 import com.example.model.ResponseHeaderEntry
 import com.example.ui.components.CodeSnippetBox
 import com.example.ui.components.SecurityScoreGauge
@@ -83,6 +87,7 @@ import com.example.ui.components.formatAuditTimestamp
 import com.example.ui.components.severityColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.WebGuardColors
+import androidx.compose.ui.draw.clip
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,9 +97,13 @@ import java.util.Locale
 fun ReportScreen(
     report: AuditReport,
     filter: FindingFilter,
+    triageMap: Map<String, FindingTriageStatus>,
+    isTargetPinned: Boolean,
     isRescanning: Boolean,
     shareTextProvider: (AuditReport) -> String,
     onFilterChange: (FindingFilter) -> Unit,
+    onPinAsTarget: () -> Unit,
+    onSetFindingStatus: (findingId: String, status: FindingTriageStatus) -> Unit,
     onRescan: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -144,6 +153,16 @@ fun ReportScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onPinAsTarget,
+                        modifier = Modifier.testTag("report_pin_target_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isTargetPinned) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                            contentDescription = if (isTargetPinned) "Cible suivie" else "Suivre en cible",
+                            tint = if (isTargetPinned) WebGuardColors.semantic.success else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(
                         onClick = onRescan,
                         enabled = !isRescanning,
@@ -210,6 +229,10 @@ fun ReportScreen(
                 }
 
                 item {
+                    ComplianceFrameworksCard(report = report)
+                }
+
+                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -237,7 +260,16 @@ fun ReportScreen(
                 }
 
                 items(filteredFindings, key = { it.id }) { finding ->
-                    FindingExpandableCard(finding = finding)
+                    val status = triageMap[finding.id] ?: if (finding.severity == AuditSeverity.PASS) {
+                        FindingTriageStatus.FIXED
+                    } else {
+                        FindingTriageStatus.OPEN
+                    }
+                    FindingExpandableCard(
+                        finding = finding,
+                        triageStatus = status,
+                        onSetTriageStatus = { next -> onSetFindingStatus(finding.id, next) }
+                    )
                 }
 
                 item {
@@ -436,7 +468,11 @@ private fun KeyValueRow(label: String, value: String, mono: Boolean = false) {
 }
 
 @Composable
-private fun FindingExpandableCard(finding: AuditFinding) {
+private fun FindingExpandableCard(
+    finding: AuditFinding,
+    triageStatus: FindingTriageStatus,
+    onSetTriageStatus: (FindingTriageStatus) -> Unit
+) {
     var expanded by remember(finding.id) {
         mutableStateOf(finding.severity == AuditSeverity.CRITICAL || finding.severity == AuditSeverity.HIGH)
     }
@@ -508,6 +544,19 @@ private fun FindingExpandableCard(finding: AuditFinding) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (finding.severity != AuditSeverity.PASS || triageStatus == FindingTriageStatus.FIXED) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                Text(
+                                    text = triageStatus.labelFr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -581,6 +630,29 @@ private fun FindingExpandableCard(finding: AuditFinding) {
                     }
 
                     if (finding.severity != AuditSeverity.PASS) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Cycle de traitement (Probely-style)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FindingTriageStatus.entries.forEach { option ->
+                                    FilterChip(
+                                        selected = triageStatus == option,
+                                        onClick = { onSetTriageStatus(option) },
+                                        label = {
+                                            Text(option.labelFr, style = MaterialTheme.typography.labelSmall)
+                                        },
+                                        modifier = Modifier.testTag("triage_${finding.id}_${option.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
                         val tabs = listOf("En-tête", "Nginx", "Apache")
                         TabRow(
                             selectedTabIndex = snippetTab,
@@ -1003,3 +1075,118 @@ private fun OwaspTop10Card(report: AuditReport) {
         }
     }
 }
+
+private data class ComplianceScoreRow(
+    val framework: String,
+    val subtitle: String,
+    val passed: Int,
+    val total: Int
+)
+
+@Composable
+private fun ComplianceFrameworksCard(report: AuditReport) {
+    val rows = remember(report.findings) {
+        fun isPass(id: String): Boolean =
+            report.findings.firstOrNull { it.id == id }?.severity == AuditSeverity.PASS
+
+        val pciIds = listOf("https_transport", "tls_version", "cert_expiry", "hsts", "csp", "cookies", "xss_posture")
+        val isoIds = listOf("https_transport", "tls_version", "http_redirect", "hsts", "x_content_type", "frame_protection", "server_disclosure")
+        val rgpdIds = listOf("https_transport", "hsts", "cookies", "referrer_policy", "data_leak_hygiene", "cors")
+        val owaspIds = listOf("hsts", "csp", "frame_protection", "x_content_type", "cors", "https_transport", "cookies")
+
+        listOf(
+            ComplianceScoreRow(
+                framework = "PCI-DSS v4.0 (Données bancaires)",
+                subtitle = "Chiffrement TLS, HSTS, protection XSS/CSP et cookies",
+                passed = pciIds.count { isPass(it) },
+                total = pciIds.size
+            ),
+            ComplianceScoreRow(
+                framework = "OWASP Top 10 (2025)",
+                subtitle = "Contrôles défensifs HTTP et posture applicative",
+                passed = owaspIds.count { isPass(it) },
+                total = owaspIds.size
+            ),
+            ComplianceScoreRow(
+                framework = "ISO / IEC 27001",
+                subtitle = "Durcissement serveur, transport et réduction d'exposition",
+                passed = isoIds.count { isPass(it) },
+                total = isoIds.size
+            ),
+            ComplianceScoreRow(
+                framework = "RGPD / Protection des données",
+                subtitle = "Transport chiffré, fuite Referer et politiques CORS",
+                passed = rgpdIds.count { isPass(it) },
+                total = rgpdIds.size
+            )
+        )
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("compliance_frameworks_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Conformité multi-référentiels (Probely)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            rows.forEach { row ->
+                val ratio = if (row.total == 0) 0f else row.passed.toFloat() / row.total.toFloat()
+                val pct = (ratio * 100).toInt()
+                val barColor = when {
+                    pct >= 80 -> WebGuardColors.semantic.success
+                    pct >= 50 -> WebGuardColors.semantic.warning
+                    else -> MaterialTheme.colorScheme.error
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.framework,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = row.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${row.passed}/${row.total} ($pct%)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = barColor
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = barColor,
+                        trackColor = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
