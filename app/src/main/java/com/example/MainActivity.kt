@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
 import com.example.model.AppTab
 import com.example.model.OwnerAuthState
 import com.example.model.ScanUiState
@@ -65,6 +66,7 @@ import com.example.ui.theme.WebGuardTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
@@ -102,6 +104,9 @@ fun WebGuardApp(viewModel: AuditViewModel = viewModel()) {
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val targets by viewModel.targets.collectAsStateWithLifecycle()
     val triageMap by viewModel.selectedReportTriage.collectAsStateWithLifecycle()
+    val selectedAiStack by viewModel.selectedAiStack.collectAsStateWithLifecycle()
+    val globalAiState by viewModel.globalAiState.collectAsStateWithLifecycle()
+    val findingAiStates by viewModel.findingAiStates.collectAsStateWithLifecycle()
 
     val isAuthorized = activeUser != null || ownerAuthState is OwnerAuthState.Unlocked
 
@@ -133,8 +138,16 @@ fun WebGuardApp(viewModel: AuditViewModel = viewModel()) {
                 triageMap = triageMap,
                 isTargetPinned = isPinned,
                 isRescanning = scanState is ScanUiState.Scanning,
+                selectedAiStack = selectedAiStack,
+                globalAiState = globalAiState,
+                findingAiStates = findingAiStates,
                 shareTextProvider = viewModel::buildShareText,
                 onFilterChange = viewModel::setFindingFilter,
+                onSelectAiStack = viewModel::selectAiStack,
+                onGenerateGlobalAiFix = { viewModel.generateGlobalAiRemediation(report) },
+                onGenerateFindingAiFix = { finding ->
+                    viewModel.generateFindingAiRemediation(report, finding)
+                },
                 onPinAsTarget = viewModel::pinCurrentReportAsTarget,
                 onSetFindingStatus = { findingId, status ->
                     viewModel.setFindingTriageStatus(report.host, findingId, status)

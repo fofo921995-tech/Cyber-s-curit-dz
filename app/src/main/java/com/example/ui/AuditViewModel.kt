@@ -3,6 +3,9 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiRemediationRepository
+import com.example.ai.AiStreamEvent
+import com.example.ai.TechStackChoice
 import com.example.data.AuditDatabase
 import com.example.data.AuditRepository
 import com.example.data.OwnerReportBuilder
@@ -10,6 +13,7 @@ import com.example.data.SecurityAuditEngine
 import com.example.data.TargetRepository
 import com.example.data.UserRepository
 import com.example.model.AppTab
+import com.example.model.AuditFinding
 import com.example.model.AuditReport
 import com.example.model.AuditSeverity
 import com.example.model.AuditStep
@@ -26,6 +30,7 @@ import com.example.model.TargetCriticality
 import com.example.model.TargetType
 import com.example.model.UserAccount
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +58,19 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         triageDao = database.findingTriageDao()
     )
     private val auditEngine = SecurityAuditEngine()
+    private val aiRepository = AiRemediationRepository()
+
+    private val _selectedAiStack = MutableStateFlow(TechStackChoice.AUTO)
+    val selectedAiStack: StateFlow<TechStackChoice> = _selectedAiStack.asStateFlow()
+
+    private val _globalAiState = MutableStateFlow<AiStreamEvent?>(null)
+    val globalAiState: StateFlow<AiStreamEvent?> = _globalAiState.asStateFlow()
+
+    private val _findingAiStates = MutableStateFlow<Map<String, AiStreamEvent>>(emptyMap())
+    val findingAiStates: StateFlow<Map<String, AiStreamEvent>> = _findingAiStates.asStateFlow()
+
+    private var globalAiJob: Job? = null
+    private val findingAiJobs = mutableMapOf<String, Job>()
 
     private val _urlInput = MutableStateFlow("")
     val urlInput: StateFlow<String> = _urlInput.asStateFlow()
@@ -556,12 +574,46 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         _findingFilter.value = filter
     }
 
+    fun selectAiStack(stack: TechStackChoice) {
+        _selectedAiStack.value = stack
+    }
+
+    fun generateGlobalAiRemediation(report: AuditReport) {
+        globalAiJob?.cancel()
+        val stack = _selectedAiStack.value
+        globalAiJob = viewModelScope.launch {
+            aiRepository.streamFullReportRemediation(report, stack).collect { event ->
+                _globalAiState.value = event
+            }
+        }
+    }
+
+    fun generateFindingAiRemediation(report: AuditReport, finding: AuditFinding) {
+        findingAiJobs[finding.id]?.cancel()
+        val stack = _selectedAiStack.value
+        findingAiJobs[finding.id] = viewModelScope.launch {
+            aiRepository.streamFindingFix(report, finding, stack).collect { event ->
+                _findingAiStates.value = _findingAiStates.value + (finding.id to event)
+            }
+        }
+    }
+
+    private fun resetAiStates() {
+        globalAiJob?.cancel()
+        findingAiJobs.values.forEach { it.cancel() }
+        findingAiJobs.clear()
+        _globalAiState.value = null
+        _findingAiStates.value = emptyMap()
+    }
+
     fun openReport(report: AuditReport) {
+        resetAiStates()
         _findingFilter.value = FindingFilter.ALL
         _selectedReport.value = report
     }
 
     fun closeReport() {
+        resetAiStates()
         _selectedReport.value = null
     }
 
@@ -590,6 +642,7 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
                     val saved = repository.save(report)
                     targetRepository.ensureTargetForReport(saved)
                     targetRepository.syncRetestTriage(saved)
+                    resetAiStates()
                     _scanState.value = ScanUiState.Idle
                     _findingFilter.value = FindingFilter.ALL
                     _selectedReport.value = saved
@@ -607,6 +660,7 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteById(id)
             if (_selectedReport.value?.id == id) {
+                resetAiStates()
                 _selectedReport.value = null
             }
         }
@@ -620,11 +674,22 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
     fun buildShareText(report: AuditReport): String {
         val ownerName = (ownerAuthState.value as? OwnerAuthState.Unlocked)?.username
-        return OwnerReportBuilder.buildDetailedOwnerReportText(
+        val base = OwnerReportBuilder.buildDetailedOwnerReportText(
             report = report,
             triageMap = selectedReportTriage.value,
             auditorUser = activeUser.value,
             ownerUsername = ownerName
         )
+        val aiSuccess = (_globalAiState.value as? AiStreamEvent.Success)?.text
+        return if (aiSuccess.isNullOrBlank()) {
+            base
+        } else {
+            buildString {
+                appendLine(base)
+                appendLine()
+                appendLine("9. SOLUTIONS TECHNIQUES GÉNÉRÉES PAR IA (${_selectedAiStack.value.labelFr})")
+                appendLine(aiSuccess)
+            }
+        }
     }
 }

@@ -89,7 +89,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.CircularProgressIndicator
 import com.example.R
+import com.example.ai.AiStreamEvent
+import com.example.ai.TechStackChoice
 import com.example.data.OwnerReportBuilder
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
@@ -116,8 +123,14 @@ fun ReportScreen(
     triageMap: Map<String, FindingTriageStatus>,
     isTargetPinned: Boolean,
     isRescanning: Boolean,
+    selectedAiStack: TechStackChoice,
+    globalAiState: AiStreamEvent?,
+    findingAiStates: Map<String, AiStreamEvent>,
     shareTextProvider: (AuditReport) -> String,
     onFilterChange: (FindingFilter) -> Unit,
+    onSelectAiStack: (TechStackChoice) -> Unit,
+    onGenerateGlobalAiFix: () -> Unit,
+    onGenerateFindingAiFix: (AuditFinding) -> Unit,
     onPinAsTarget: () -> Unit,
     onSetFindingStatus: (findingId: String, status: FindingTriageStatus) -> Unit,
     onRescan: () -> Unit,
@@ -240,6 +253,16 @@ fun ReportScreen(
                 }
 
                 item {
+                    AiRemediationAssistantCard(
+                        report = report,
+                        selectedStack = selectedAiStack,
+                        aiState = globalAiState,
+                        onSelectStack = onSelectAiStack,
+                        onGenerate = onGenerateGlobalAiFix
+                    )
+                }
+
+                item {
                     TlsDetailsCard(report = report)
                 }
 
@@ -291,6 +314,9 @@ fun ReportScreen(
                     FindingExpandableCard(
                         finding = finding,
                         triageStatus = status,
+                        selectedAiStack = selectedAiStack,
+                        aiState = findingAiStates[finding.id],
+                        onGenerateAiFix = { onGenerateFindingAiFix(finding) },
                         onSetTriageStatus = { next -> onSetFindingStatus(finding.id, next) }
                     )
                 }
@@ -494,6 +520,9 @@ private fun KeyValueRow(label: String, value: String, mono: Boolean = false) {
 private fun FindingExpandableCard(
     finding: AuditFinding,
     triageStatus: FindingTriageStatus,
+    selectedAiStack: TechStackChoice,
+    aiState: AiStreamEvent?,
+    onGenerateAiFix: () -> Unit,
     onSetTriageStatus: (FindingTriageStatus) -> Unit
 ) {
     var expanded by remember(finding.id) {
@@ -699,6 +728,13 @@ private fun FindingExpandableCard(
                             code = snippet,
                             label = tabs[snippetTab],
                             testTag = "copy_${finding.id}_snippet"
+                        )
+
+                        AiFindingFixBlock(
+                            findingId = finding.id,
+                            selectedStack = selectedAiStack,
+                            aiState = aiState,
+                            onGenerate = onGenerateAiFix
                         )
                     }
                 }
@@ -1437,5 +1473,266 @@ private fun ConclusionBlock(title: String, body: String) {
         )
     }
 }
+
+@Composable
+private fun AiRemediationAssistantCard(
+    report: AuditReport,
+    selectedStack: TechStackChoice,
+    aiState: AiStreamEvent?,
+    onSelectStack: (TechStackChoice) -> Unit,
+    onGenerate: () -> Unit
+) {
+    val context = LocalContext.current
+    val isLoading = aiState is AiStreamEvent.Loading || aiState is AiStreamEvent.Streaming
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_remediation_card"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Solutions IA pour régler les failles",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Correctifs sur mesure générés pour ${report.host}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TechStackChoice.entries.forEach { stack ->
+                    FilterChip(
+                        selected = selectedStack == stack,
+                        onClick = { onSelectStack(stack) },
+                        enabled = !isLoading,
+                        label = { Text(stack.labelFr, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("ai_stack_${stack.name.lowercase()}")
+                    )
+                }
+            }
+
+            Button(
+                onClick = onGenerate,
+                enabled = !isLoading,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("generate_global_ai_fix_button")
+            ) {
+                if (aiState is AiStreamEvent.Loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Analyse IA en cours…")
+                } else {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (aiState is AiStreamEvent.Success) "Régénérer le plan de correction IA"
+                        else "Générer les solutions avec l'IA"
+                    )
+                }
+            }
+
+            AiStreamResultPanel(
+                aiState = aiState,
+                onCopyText = { text ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Solutions IA 213 WebGuard", text))
+                    Toast.makeText(context, "Solutions IA copiées.", Toast.LENGTH_SHORT).show()
+                },
+                copyTestTag = "copy_global_ai_fix_button"
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiFindingFixBlock(
+    findingId: String,
+    selectedStack: TechStackChoice,
+    aiState: AiStreamEvent?,
+    onGenerate: () -> Unit
+) {
+    val context = LocalContext.current
+    val isLoading = aiState is AiStreamEvent.Loading || aiState is AiStreamEvent.Streaming
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onGenerate,
+            enabled = !isLoading,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ai_fix_button_$findingId")
+        ) {
+            if (aiState is AiStreamEvent.Loading) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Génération IA (${selectedStack.labelFr})…")
+            } else {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (aiState is AiStreamEvent.Success) "Régénérer la solution IA (${selectedStack.labelFr})"
+                    else "Solution IA ciblée (${selectedStack.labelFr})"
+                )
+            }
+        }
+
+        AiStreamResultPanel(
+            aiState = aiState,
+            onCopyText = { text ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Correctif IA $findingId", text))
+                Toast.makeText(context, "Correctif IA copié.", Toast.LENGTH_SHORT).show()
+            },
+            copyTestTag = "copy_ai_fix_$findingId"
+        )
+    }
+}
+
+@Composable
+private fun AiStreamResultPanel(
+    aiState: AiStreamEvent?,
+    onCopyText: (String) -> Unit,
+    copyTestTag: String
+) {
+    when (aiState) {
+        null -> Unit
+        AiStreamEvent.Loading -> {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Rédaction des correctifs défensifs en cours…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        is AiStreamEvent.Streaming -> {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = aiState.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+        is AiStreamEvent.Success -> {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Correctif proposé par l'IA",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        IconButton(
+                            onClick = { onCopyText(aiState.text) },
+                            modifier = Modifier.testTag(copyTestTag)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copier la solution IA",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = aiState.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+        is AiStreamEvent.Error -> {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = aiState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 
