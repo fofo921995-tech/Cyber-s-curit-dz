@@ -70,10 +70,27 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.R
+import com.example.data.OwnerReportBuilder
 import com.example.model.AuditFinding
 import com.example.model.AuditReport
 import com.example.model.AuditSeverity
@@ -87,7 +104,6 @@ import com.example.ui.components.formatAuditTimestamp
 import com.example.ui.components.severityColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.WebGuardColors
-import androidx.compose.ui.draw.clip
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -214,6 +230,13 @@ fun ReportScreen(
             ) {
                 item {
                     ReportSummaryHeroCard(report = report)
+                }
+
+                item {
+                    OwnerReportConclusionCard(
+                        report = report,
+                        fullReportTextProvider = { shareTextProvider(report) }
+                    )
                 }
 
                 item {
@@ -1189,4 +1212,230 @@ private fun ComplianceFrameworksCard(report: AuditReport) {
         }
     }
 }
+
+@Composable
+private fun OwnerReportConclusionCard(
+    report: AuditReport,
+    fullReportTextProvider: () -> String
+) {
+    val context = LocalContext.current
+    val conclusion = remember(report) { OwnerReportBuilder.buildConclusion(report) }
+    val (verdictFg, verdictBg) = severityColors(conclusion.riskSeverity)
+    var recipientEmail by rememberSaveable(report.host) { mutableStateOf("") }
+
+    fun sendViaEmail() {
+        val subject = OwnerReportBuilder.buildOwnerEmailSubject(report)
+        val body = fullReportTextProvider()
+        val emailAddress = recipientEmail.trim()
+        val mailtoUri = if (emailAddress.isNotEmpty()) {
+            Uri.parse("mailto:${Uri.encode(emailAddress)}")
+        } else {
+            Uri.parse("mailto:")
+        }
+        val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+            data = mailtoUri
+            if (emailAddress.isNotEmpty()) {
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(emailAddress))
+            }
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        val sent = runCatching {
+            context.startActivity(Intent.createChooser(mailIntent, "Envoyer au propriétaire du site"))
+        }.isSuccess
+        if (!sent) {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                if (emailAddress.isNotEmpty()) {
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(emailAddress))
+                }
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            context.startActivity(Intent.createChooser(fallback, "Envoyer le rapport au propriétaire"))
+        }
+    }
+
+    fun shareFullReport() {
+        val subject = OwnerReportBuilder.buildOwnerEmailSubject(report)
+        val body = fullReportTextProvider()
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Envoyer le rapport au propriétaire"))
+    }
+
+    fun copyFullReport() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Rapport propriétaire 213 WebGuard", fullReportTextProvider()))
+        Toast.makeText(context, "Rapport détaillé et conclusion copiés.", Toast.LENGTH_SHORT).show()
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("owner_conclusion_card"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Rapport & Conclusion pour le propriétaire",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = verdictBg,
+                border = BorderStroke(1.dp, verdictFg.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    text = conclusion.riskVerdictLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = verdictFg,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            ConclusionBlock(title = "Synthèse de l'audit", body = conclusion.executiveSummary)
+            ConclusionBlock(title = "Transport & Chiffrement TLS", body = conclusion.transportConclusion)
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Plan d'action prioritaire",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                conclusion.priorityActions.forEachIndexed { idx, action ->
+                    Text(
+                        text = "${idx + 1}. $action",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Conclusion détaillée destinée au propriétaire",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = conclusion.finalConclusionParagraph,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            OutlinedTextField(
+                value = recipientEmail,
+                onValueChange = { recipientEmail = it },
+                singleLine = true,
+                label = { Text("E-mail du propriétaire du site (optionnel)") },
+                placeholder = { Text("contact@${report.host}") },
+                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("owner_report_email_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = ::sendViaEmail,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("send_email_owner_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Envoyer", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = ::shareFullReport,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("share_full_owner_report_button")
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Partager", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = ::copyFullReport,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("copy_owner_report_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copier le rapport", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConclusionBlock(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
 

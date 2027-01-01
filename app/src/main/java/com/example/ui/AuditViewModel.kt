@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AuditDatabase
 import com.example.data.AuditRepository
+import com.example.data.OwnerReportBuilder
 import com.example.data.SecurityAuditEngine
 import com.example.data.TargetRepository
 import com.example.data.UserRepository
@@ -618,33 +619,12 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun buildShareText(report: AuditReport): String {
-        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE)
-            .format(Date(report.timestampMs))
-        val issues = report.findings.filter { it.severity != AuditSeverity.PASS }
-        return buildString {
-            appendLine("Rapport d'audit défensif 213 WebGuard")
-            appendLine("Site : ${report.finalUrl}")
-            appendLine("Date : $dateStr")
-            appendLine("Score : ${report.score}/100 (Note ${report.grade})")
-            appendLine("HTTPS / TLS : ${report.tls.protocol ?: "Non chiffré"}")
-            if (report.tls.issuer != null) {
-                appendLine("Émetteur TLS : ${report.tls.issuer}")
-            }
-            if (report.tls.daysRemaining != null) {
-                appendLine("Validité restante : ${report.tls.daysRemaining} jours")
-            }
-            appendLine()
-            if (issues.isEmpty()) {
-                appendLine("Aucun point critique ou avertissement majeur détecté.")
-            } else {
-                appendLine("Points à améliorer (${issues.size}) :")
-                issues.forEach { finding ->
-                    appendLine("- [${finding.severity.labelFr}] ${finding.title} (${finding.headerName})")
-                    appendLine("  → ${finding.recommendation}")
-                }
-            }
-            appendLine()
-            appendLine("Note : Audit passif non intrusif (en-têtes HTTP, TLS, cookies, redirection HTTPS).")
-        }
+        val ownerName = (ownerAuthState.value as? OwnerAuthState.Unlocked)?.username
+        return OwnerReportBuilder.buildDetailedOwnerReportText(
+            report = report,
+            triageMap = selectedReportTriage.value,
+            auditorUser = activeUser.value,
+            ownerUsername = ownerName
+        )
     }
 }
