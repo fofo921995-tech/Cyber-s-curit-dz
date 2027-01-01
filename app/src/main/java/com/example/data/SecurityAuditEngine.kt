@@ -150,9 +150,14 @@ class SecurityAuditEngine {
             )
             findings.add(evaluateCookies(setCookies, isHttps))
 
-            // 4. Server/RCE surface hygiene, disclosure & RFC 9116 security.txt
+            // 4. Server/RCE surface hygiene, OWASP 2025 passive posture, disclosure & security.txt
             findings.add(evaluateServerDisclosure(headers))
             findings.add(evaluateServerExecutionHygiene(headers))
+            findings.add(evaluateSupplyChainHygiene(headers))
+            findings.add(evaluateDesignRateLimitHygiene(headers))
+            findings.add(evaluateIntegrityPosture(headers["Content-Security-Policy"]))
+            findings.add(evaluateLoggingTelemetry(headers, headers["Content-Security-Policy"]))
+            findings.add(evaluateExceptionalConditions(statusCode, headers))
             findings.add(evaluateSecurityTxt(securityTxtFound))
 
             onStep(AuditStep.SCORING, 5)
@@ -1537,6 +1542,219 @@ class SecurityAuditEngine {
             apacheSnippet = apache,
             pointsDelta = 0
         )
+    }
+
+    private fun evaluateSupplyChainHygiene(headers: okhttp3.Headers): AuditFinding {
+        val cmsOrStackHeaders = listOf("X-Generator", "X-Powered-By", "X-Drupal-Cache", "X-AspNet-Version")
+            .mapNotNull { name ->
+                headers[name]?.takeIf { it.isNotBlank() }?.let { "$name: $it" }
+            }
+        val rec = "server_tokens off; / masquer X-Generator et X-Powered-By"
+        val nginx = "server_tokens off;\nproxy_hide_header X-Powered-By;\nproxy_hide_header X-Generator;"
+        val apache = "Header unset X-Powered-By\nHeader unset X-Generator"
+
+        return AuditFinding(
+            id = "owasp25_supply_chain",
+            title = if (cmsOrStackHeaders.isEmpty()) {
+                "Chaîne logistique : pile non exposée (audit interne*)"
+            } else {
+                "Chaîne logistique : CMS/pile détectée (${cmsOrStackHeaders.size})"
+            },
+            headerName = "OWASP 2025 A03",
+            category = AuditCategory.SUPPLY_CHAIN,
+            severity = if (cmsOrStackHeaders.isEmpty()) AuditSeverity.PASS else AuditSeverity.LOW,
+            summary = if (cmsOrStackHeaders.isEmpty()) {
+                "Aucun indice de CMS ou plugin exposé dans les en-têtes. Les dépendances se vérifient en interne."
+            } else {
+                "En-têtes révélant la pile logicielle : ${cmsOrStackHeaders.joinToString(" · ")}."
+            },
+            details = "OWASP 2025 A03 (Défaillances de la chaîne logistique logicielle) : ce contrôle passif relève uniquement les en-têtes déclarés et ne scanne ni plugins ni dépendances. Auditez vos bibliothèques et extensions (SBOM/SCA) en interne.",
+            detectedValue = if (cmsOrStackHeaders.isEmpty()) "Aucun en-tête CMS/générateur" else cmsOrStackHeaders.joinToString(" | "),
+            recommendation = "Mettez à jour rapidement CMS, plugins et dépendances tierces, supprimez les composants inutilisés et masquez X-Generator.",
+            headerSnippet = rec,
+            nginxSnippet = nginx,
+            apacheSnippet = apache,
+            pointsDelta = 0
+        )
+    }
+
+    private fun evaluateDesignRateLimitHygiene(headers: okhttp3.Headers): AuditFinding {
+        val rateHeaders = listOf("RateLimit-Limit", "X-RateLimit-Limit", "RateLimit-Policy", "Retry-After")
+            .mapNotNull { name -> headers[name]?.let { "$name: $it" } }
+        val rec = "limit_req_zone \$binary_remote_addr zone=api:10m rate=10r/s;"
+        val nginx = "limit_req_zone \$binary_remote_addr zone=web:10m rate=10r/s;\nlimit_req zone=web burst=20 nodelay;"
+        val apache = "# Utiliser mod_evasive ou mod_ratelimit sur les routes sensibles"
+
+        return AuditFinding(
+            id = "owasp25_insecure_design",
+            title = if (rateHeaders.isNotEmpty()) {
+                "Conception : signaux de limitation de débit"
+            } else {
+                "Conception sécurisée : revue d'architecture requise"
+            },
+            headerName = "OWASP 2025 A06",
+            category = AuditCategory.DESIGN,
+            severity = AuditSeverity.PASS,
+            summary = if (rateHeaders.isNotEmpty()) {
+                "En-têtes de limitation de débit observés (${rateHeaders.first()})."
+            } else {
+                "La conception métier (quotas, anti-abus) ne s'évalue pas passivement par URL."
+            },
+            details = "OWASP 2025 A06 (Conception non sécurisée) : les failles de logique métier et d'architecture nécessitent une modélisation des menaces et une revue de code interne.",
+            detectedValue = if (rateHeaders.isEmpty()) "Aucun en-tête RateLimit visible (normal sur page publique)" else rateHeaders.joinToString(" · "),
+            recommendation = "Limitez les tentatives sur formulaires/APIs (rate limiting), validez les règles métier côté serveur et appliquez la modélisation des menaces.",
+            headerSnippet = rec,
+            nginxSnippet = nginx,
+            apacheSnippet = apache,
+            pointsDelta = 0
+        )
+    }
+
+    private fun evaluateIntegrityPosture(csp: String?): AuditFinding {
+        val lower = csp?.lowercase(Locale.ROOT).orEmpty()
+        val restrictsObjects = lower.contains("object-src 'none'")
+        val hasScriptPolicy = lower.contains("script-src") || lower.contains("default-src")
+        val wildcardScript = Regex("script-src[^;]*\\*").containsMatchIn(lower)
+        val hasSriDirective = lower.contains("require-sri-for")
+
+        val rec = "Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'self'\n<script src=\"...\" integrity=\"sha384-...\" crossorigin=\"anonymous\"></script>"
+        val nginx = "add_header Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'\" always;"
+        val apache = "Header always set Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'\""
+
+        return if (hasScriptPolicy && restrictsObjects && !wildcardScript) {
+            AuditFinding(
+                id = "owasp25_integrity",
+                title = "Intégrité : restrictions de scripts actives",
+                headerName = "OWASP 2025 A08",
+                category = AuditCategory.INTEGRITY,
+                severity = AuditSeverity.PASS,
+                summary = if (hasSriDirective) {
+                    "CSP restrictive avec vérification d'intégrité déclarée."
+                } else {
+                    "CSP limite l'origine des scripts et bloque object-src."
+                },
+                details = "OWASP 2025 A08 (Défaillances d'intégrité des logiciels et données) : vérifiez aussi en interne que chaque script CDN externe utilise l'attribut HTML integrity (SRI) et que vos pipelines CI/CD signent vos artefacts.",
+                detectedValue = "object-src 'none' & script/default-src définis",
+                recommendation = "Ajoutez des haches Subresource Integrity (SRI) sur tous les scripts/CSS externes et signez vos mises à jour logicielles.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "owasp25_integrity",
+                title = "Intégrité logicielle et scripts tiers à encadrer",
+                headerName = "OWASP 2025 A08",
+                category = AuditCategory.INTEGRITY,
+                severity = AuditSeverity.MEDIUM,
+                summary = "CSP sans verrouillage complet des scripts ou object-src 'none'.",
+                details = "OWASP 2025 A08 : sans contrôle strict des sources de scripts ni haches SRI, une ressource tierce compromise peut modifier le comportement de la page.",
+                detectedValue = if (csp.isNullOrBlank()) "CSP absente" else "CSP sans object-src 'none' ou script-src restrictif",
+                recommendation = "Définissez object-src 'none' et base-uri 'self' dans votre CSP, et ajoutez integrity=\"sha384-...\" sur vos scripts externes.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateLoggingTelemetry(headers: okhttp3.Headers, csp: String?): AuditFinding {
+        val reporting = headers["Reporting-Endpoints"] ?: headers["Report-To"]
+        val nel = headers["NEL"]
+        val hasCspReport = csp?.lowercase(Locale.ROOT)?.let {
+            it.contains("report-to") || it.contains("report-uri")
+        } == true
+        val detected = listOfNotNull(
+            reporting?.let { "Reporting-Endpoints/Report-To" },
+            nel?.let { "NEL" },
+            if (hasCspReport) "CSP report" else null
+        )
+        val rec = "Reporting-Endpoints: default=\"https://exemple.com/csp-reports\""
+        val nginx = "add_header Reporting-Endpoints 'default=\"https://exemple.com/csp-reports\"' always;"
+        val apache = "Header always set Reporting-Endpoints \"default=\\\"https://exemple.com/csp-reports\\\"\""
+
+        return AuditFinding(
+            id = "owasp25_logging",
+            title = if (detected.isNotEmpty()) {
+                "Télémétrie de sécurité navigateur active"
+            } else {
+                "Journalisation & alertes (audit interne*)"
+            },
+            headerName = "OWASP 2025 A09",
+            category = AuditCategory.LOGGING,
+            severity = AuditSeverity.PASS,
+            summary = if (detected.isNotEmpty()) {
+                "En-têtes de signalement détectés : ${detected.joinToString(", ")}."
+            } else {
+                "Aucun en-tête de rapport navigateur (CSP report / NEL) ; la journalisation serveur reste interne."
+            },
+            details = "OWASP 2025 A09 (Carence de journalisation et d'alerte) : les journaux d'authentification, d'accès et les alertes SIEM sont internes au serveur et ne sont pas visibles publiquement.",
+            detectedValue = if (detected.isEmpty()) "Journalisation côté serveur non observable passivement" else detected.joinToString(" · "),
+            recommendation = "Centralisez les journaux d'authentification et erreurs critiques, alertez sur les anomalies et ne journalisez jamais de secrets.",
+            headerSnippet = rec,
+            nginxSnippet = nginx,
+            apacheSnippet = apache,
+            pointsDelta = 0
+        )
+    }
+
+    private fun evaluateExceptionalConditions(statusCode: Int, headers: okhttp3.Headers): AuditFinding {
+        val debugHeaders = listOf("X-Debug-Token", "X-Debug-Token-Link", "X-Debug", "X-Error-Detail")
+            .mapNotNull { name -> headers[name]?.let { "$name: $it" } }
+        val isServerError = statusCode >= 500
+        val rec = "proxy_intercept_errors on; / error_page 500 502 503 504 /50x.html;"
+        val nginx = "proxy_intercept_errors on;\nerror_page 500 502 503 504 /50x.html;"
+        val apache = "ErrorDocument 500 /500.html\nServerSignature Off"
+
+        return when {
+            debugHeaders.isNotEmpty() -> AuditFinding(
+                id = "owasp25_exceptions",
+                title = "En-têtes de débogage exposés en production",
+                headerName = "OWASP 2025 A10",
+                category = AuditCategory.EXCEPTIONS,
+                severity = AuditSeverity.HIGH,
+                summary = "Des en-têtes internes de diagnostic ont été renvoyés (${debugHeaders.joinToString(", ")}).",
+                details = "OWASP 2025 A10 (Mauvaise gestion des conditions exceptionnelles) : exposer des jetons de debug ou traces d'erreur révèle la structure interne de l'application.",
+                detectedValue = debugHeaders.joinToString(" | "),
+                recommendation = "Désactivez le mode debug en production et affichez uniquement des pages d'erreur génériques (fail-closed).",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -8
+            )
+            isServerError -> AuditFinding(
+                id = "owasp25_exceptions",
+                title = "Erreur serveur HTTP $statusCode détectée",
+                headerName = "OWASP 2025 A10",
+                category = AuditCategory.EXCEPTIONS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "L'URL a répondu avec un code d'erreur serveur ($statusCode) lors du chargement normal.",
+                details = "OWASP 2025 A10 : vérifiez que le serveur gère les erreurs proprement sans fuiter de pile d'exécution (stack trace) et échoue de manière sécurisée (fail-closed).",
+                detectedValue = "HTTP $statusCode",
+                recommendation = "Configurez des pages d'erreur génériques, interceptez toutes les exceptions et surveillez les erreurs 5xx dans vos logs.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -4
+            )
+            else -> AuditFinding(
+                id = "owasp25_exceptions",
+                title = "Gestion nominale des erreurs (HTTP $statusCode)",
+                headerName = "OWASP 2025 A10",
+                category = AuditCategory.EXCEPTIONS,
+                severity = AuditSeverity.PASS,
+                summary = "Aucun en-tête de débogage ni erreur 5xx sur la réponse nominale.",
+                details = "OWASP 2025 A10 : l'audit passif n'envoie pas de données malformées. Vérifiez en interne que chaque exception échoue de façon sûre (fail-closed) sans divulguer de traces techniques.",
+                detectedValue = "HTTP $statusCode · Aucun en-tête debug",
+                recommendation = "Utilisez des gestionnaires globaux d'exceptions et masquez les traces techniques en production.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
     }
 
     private fun calculateScore(findings: List<AuditFinding>, isHttps: Boolean, tls: TlsDetails): Int {

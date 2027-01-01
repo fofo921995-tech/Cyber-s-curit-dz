@@ -18,6 +18,11 @@ enum class AuditCategory(val labelFr: String) {
     AUTH_SESSION("Auth & Privilèges"),
     SERVER_RCE("Code serveur / RCE"),
     DATA_LEAK("Données utilisateur"),
+    SUPPLY_CHAIN("Chaîne logistique"),
+    DESIGN("Conception"),
+    INTEGRITY("Intégrité"),
+    LOGGING("Journalisation"),
+    EXCEPTIONS("Conditions exceptionnelles"),
     COOKIES("Cookies"),
     DISCLOSURE("Exposition")
 }

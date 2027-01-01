@@ -206,6 +206,10 @@ fun ReportScreen(
                 }
 
                 item {
+                    OwaspTop10Card(report = report)
+                }
+
+                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -817,6 +821,182 @@ private fun DefensiveDomainsCard(report: AuditReport) {
             Spacer(Modifier.height(2.dp))
             Text(
                 text = "* Analyse passive uniquement via en-têtes HTTP/TLS. Les failles logiques (auth, privilèges, CSRF serveur, fuite de données, RCE) ne sont pas sondées et nécessitent un audit interne autorisé.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private data class Owasp2025Row(
+    val rank: Int,
+    val title: String,
+    val statusText: String,
+    val severity: AuditSeverity,
+    val requiresInternalAudit: Boolean
+)
+
+@Composable
+private fun OwaspTop10Card(report: AuditReport) {
+    val rows = remember(report.findings) {
+        fun sev(id: String): AuditSeverity =
+            report.findings.firstOrNull { it.id == id }?.severity ?: AuditSeverity.PASS
+
+        fun worstOf(vararg ids: String): AuditSeverity =
+            ids.map { sev(it) }.minByOrNull { it.sortOrder } ?: AuditSeverity.PASS
+
+        val a01 = worstOf("frame_protection", "cors", "coop", "corp")
+        val a02 = worstOf("hsts", "x_content_type", "referrer_policy", "permissions_policy", "server_disclosure")
+        val a03 = sev("owasp25_supply_chain")
+        val a04 = worstOf("https_transport", "tls_version", "cert_expiry")
+        val a05 = sev("xss_posture")
+        val a06 = sev("owasp25_insecure_design")
+        val a07 = worstOf("auth_privilege_hygiene", "cookies")
+        val a08 = sev("owasp25_integrity")
+        val a09 = sev("owasp25_logging")
+        val a10 = sev("owasp25_exceptions")
+
+        listOf(
+            Owasp2025Row(
+                rank = 1,
+                title = "Contrôle d'accès défaillant & SSRF",
+                statusText = if (a01 == AuditSeverity.PASS) "Signaux OK*" else "À renforcer*",
+                severity = a01,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 2,
+                title = "Mauvaise configuration de sécurité",
+                statusText = if (a02 == AuditSeverity.PASS) "Conforme" else "À corriger",
+                severity = a02,
+                requiresInternalAudit = false
+            ),
+            Owasp2025Row(
+                rank = 3,
+                title = "Chaîne logistique logicielle",
+                statusText = if (a03 == AuditSeverity.PASS) "Pile discrète*" else "Exposée*",
+                severity = a03,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 4,
+                title = "Défaillances cryptographiques",
+                statusText = if (a04 == AuditSeverity.PASS) "TLS conforme" else "À corriger",
+                severity = a04,
+                requiresInternalAudit = false
+            ),
+            Owasp2025Row(
+                rank = 5,
+                title = "Injections (SQLi / XSS)",
+                statusText = if (a05 == AuditSeverity.PASS) "Défense OK*" else "À renforcer*",
+                severity = a05,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 6,
+                title = "Conception non sécurisée",
+                statusText = "Audit interne*",
+                severity = a06,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 7,
+                title = "Défaillances d'authentification",
+                statusText = if (a07 == AuditSeverity.PASS) "Signaux OK*" else "À renforcer*",
+                severity = a07,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 8,
+                title = "Intégrité logiciels & données",
+                statusText = if (a08 == AuditSeverity.PASS) "CSP active*" else "À renforcer*",
+                severity = a08,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 9,
+                title = "Journalisation et alertes",
+                statusText = "Audit interne*",
+                severity = a09,
+                requiresInternalAudit = true
+            ),
+            Owasp2025Row(
+                rank = 10,
+                title = "Conditions exceptionnelles",
+                statusText = if (a10 == AuditSeverity.PASS) "Nominal*" else "À vérifier",
+                severity = a10,
+                requiresInternalAudit = a10 == AuditSeverity.PASS
+            )
+        )
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("owasp_2025_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Couverture OWASP Top 10 (2025)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            rows.forEach { row ->
+                val (fg, bg) = if (row.requiresInternalAudit && row.severity == AuditSeverity.PASS) {
+                    WebGuardColors.semantic.info to WebGuardColors.semantic.infoContainer
+                } else {
+                    severityColors(row.severity)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "A${row.rank.toString().padStart(2, '0')}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = row.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = bg
+                    ) {
+                        Text(
+                            text = row.statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "* Évaluation passive par en-têtes HTTP et certificat TLS selon le référentiel OWASP Top 10 (2025). Les contrôles applicatifs internes (SQLi, logique métier, dépendances, journaux) nécessitent une revue du code.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

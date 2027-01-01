@@ -97,58 +97,82 @@ object GuideContent {
     val checklistItems: List<com.example.model.ChecklistItem> = listOf(
         com.example.model.ChecklistItem(
             id = "owasp_a01_authz",
-            code = "OWASP A01",
-            title = "Contrôle d'accès côté serveur",
-            description = "Chaque route privée ou ressource utilisateur vérifie l'identité et les droits côté serveur.",
-            recommendation = "Appliquez le principe du moindre privilège par défaut et refusez tout accès sans vérification explicite de propriété.",
-            category = com.example.model.ChecklistCategory.OWASP
-        ),
-        com.example.model.ChecklistItem(
-            id = "owasp_a02_crypto",
-            code = "OWASP A02",
-            title = "Hachage robuste des mots de passe",
-            description = "Les mots de passe ne sont jamais stockés en clair ni chiffrés avec MD5/SHA-1.",
-            recommendation = "Utilisez Argon2id, scrypt ou bcrypt avec un sel unique par utilisateur et des paramètres adaptés.",
-            category = com.example.model.ChecklistCategory.OWASP
-        ),
-        com.example.model.ChecklistItem(
-            id = "owasp_a03_injection",
-            code = "OWASP A03",
-            title = "Requêtes paramétrées & validation",
-            description = "Toutes les requêtes SQL/NoSQL et entrées utilisateur sont paramétrées et validées côté serveur.",
-            recommendation = "Utilisez systématiquement des requêtes préparées ou un ORM sûr ; évitez la concaténation de chaînes SQL.",
+            code = "OWASP 2025 A01",
+            title = "Contrôle d'accès & protection SSRF",
+            description = "Chaque route privée vérifie les droits côté serveur et les requêtes sortantes filtrent les adresses locales/privées.",
+            recommendation = "Appliquez le moindre privilège par défaut, vérifiez la propriété des ressources et bloquez les IP privées/métadonnées (SSRF).",
             category = com.example.model.ChecklistCategory.OWASP
         ),
         com.example.model.ChecklistItem(
             id = "owasp_a05_misconfig",
-            code = "OWASP A05",
-            title = "En-têtes HTTP défensifs activés",
-            description = "HSTS, CSP, X-Content-Type-Options, X-Frame-Options et Referrer-Policy sont configurés.",
-            recommendation = "Déployez la configuration générée dans l'onglet Générateur puis vérifiez votre site avec le Scanner.",
+            code = "OWASP 2025 A02",
+            title = "Configuration de sécurité & en-têtes HTTP",
+            description = "Aucun compte par défaut, ports inutiles fermés, et en-têtes HSTS, CSP, nosniff, X-Frame-Options actifs.",
+            recommendation = "Déployez la configuration générée dans l'onglet Générateur et supprimez les services ou interfaces d'administration exposés.",
             category = com.example.model.ChecklistCategory.OWASP
         ),
         com.example.model.ChecklistItem(
             id = "owasp_a06_deps",
-            code = "OWASP A06",
-            title = "Dépendances et serveur à jour",
-            description = "Les bibliothèques, CMS, frameworks et correctifs système sont maintenus à jour.",
-            recommendation = "Activez les audits automatiques de dépendances (ex. Dependabot, npm/gradle audit) en CI.",
+            code = "OWASP 2025 A03",
+            title = "Chaîne logistique, CMS & plugins à jour",
+            description = "Les bibliothèques, CMS (WordPress, etc.), plugins et dépendances tierces sont inventoriés et mis à jour sans délai.",
+            recommendation = "Maintenez un SBOM, activez l'audit automatique des dépendances en CI et supprimez les plugins inutilisés.",
+            category = com.example.model.ChecklistCategory.OWASP
+        ),
+        com.example.model.ChecklistItem(
+            id = "owasp_a02_crypto",
+            code = "OWASP 2025 A04",
+            title = "Défaillances cryptographiques (TLS & hachage)",
+            description = "HTTPS/TLS 1.2+ obligatoire partout et mots de passe hachés avec Argon2id, scrypt ou bcrypt.",
+            recommendation = "Ne stockez jamais de secrets ou données bancaires en clair ; utilisez TLS 1.3 et une gestion de clés robuste.",
+            category = com.example.model.ChecklistCategory.OWASP
+        ),
+        com.example.model.ChecklistItem(
+            id = "owasp_a03_injection",
+            code = "OWASP 2025 A05",
+            title = "Protection contre les injections (SQLi / XSS)",
+            description = "Toutes les requêtes SQL/NoSQL sont paramétrées et les sorties HTML encodées avec une CSP stricte.",
+            recommendation = "Utilisez des requêtes préparées côté serveur, échappez les contextes HTML/JS et évitez 'unsafe-inline' dans la CSP.",
+            category = com.example.model.ChecklistCategory.OWASP
+        ),
+        com.example.model.ChecklistItem(
+            id = "owasp_2025_a06_design",
+            code = "OWASP 2025 A06",
+            title = "Conception sécurisée & limites métier",
+            description = "L'architecture et les flux métier intègrent des quotas, limites de tentatives et contrôles anti-abus dès la conception.",
+            recommendation = "Effectuez une modélisation des menaces et limitez les actions sensibles (codes promo, OTP, réinitialisation).",
             category = com.example.model.ChecklistCategory.OWASP
         ),
         com.example.model.ChecklistItem(
             id = "owasp_a07_session",
-            code = "OWASP A07",
-            title = "Sessions sécurisées & MFA",
-            description = "Cookies marqués Secure, HttpOnly et SameSite, avec authentification multifacteur pour les comptes sensibles.",
-            recommendation = "Limitez la durée des sessions inactives et régénérez l'identifiant de session après chaque connexion.",
+            code = "OWASP 2025 A07",
+            title = "Authentification robuste, 2FA & sessions",
+            description = "Politique de mots de passe forts, double authentification (2FA) et cookies Secure, HttpOnly et SameSite.",
+            recommendation = "Activez la 2FA sur les comptes sensibles, régénérez l'ID de session à la connexion et limitez les tentatives.",
+            category = com.example.model.ChecklistCategory.OWASP
+        ),
+        com.example.model.ChecklistItem(
+            id = "owasp_2025_a08_integrity",
+            code = "OWASP 2025 A08",
+            title = "Intégrité des logiciels, CI/CD & scripts (SRI)",
+            description = "Les mises à jour et paquets sont signés et les scripts externes utilisent Subresource Integrity (SRI).",
+            recommendation = "Ajoutez l'attribut integrity=\"sha384-...\" sur les scripts CDN et sécurisez vos pipelines CI/CD.",
             category = com.example.model.ChecklistCategory.OWASP
         ),
         com.example.model.ChecklistItem(
             id = "owasp_a09_logging",
-            code = "OWASP A09",
-            title = "Journalisation sans données sensibles",
-            description = "Les échecs de connexion et erreurs critiques sont journalisés sans jamais écrire de mots de passe ni jetons.",
-            recommendation = "Centralisez les logs, configurez des alertes d'anomalie et masquez toute donnée personnelle ou secrète.",
+            code = "OWASP 2025 A09",
+            title = "Journalisation & alertes sans fuite de secrets",
+            description = "Les tentatives suspectes et erreurs critiques déclenchent des alertes sans jamais enregistrer de mots de passe ou jetons.",
+            recommendation = "Centralisez les journaux, configurez des alertes temps réel et masquez toute donnée sensible.",
+            category = com.example.model.ChecklistCategory.OWASP
+        ),
+        com.example.model.ChecklistItem(
+            id = "owasp_2025_a10_exceptions",
+            code = "OWASP 2025 A10",
+            title = "Gestion sûre des conditions exceptionnelles",
+            description = "En cas d'erreur ou d'entrée anormale, le serveur échoue de manière fermée (fail-closed) sans trace technique visible.",
+            recommendation = "Désactivez le mode debug en production, interceptez les exceptions et renvoyez des pages d'erreur génériques.",
             category = com.example.model.ChecklistCategory.OWASP
         ),
         com.example.model.ChecklistItem(
