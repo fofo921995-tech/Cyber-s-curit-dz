@@ -1,0 +1,1227 @@
+package com.example.data
+
+import com.example.model.AuditCategory
+import com.example.model.AuditFinding
+import com.example.model.AuditReport
+import com.example.model.AuditSeverity
+import com.example.model.AuditStep
+import com.example.model.ResponseHeaderEntry
+import com.example.model.TlsDetails
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+
+class SecurityAuditEngine {
+
+    private val publicOnlyDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (!UrlValidator.isPublicHostName(hostname)) {
+                throw UnknownHostException("Hôte local ou privé bloqué : $hostname")
+            }
+            val addresses = Dns.SYSTEM.lookup(hostname)
+            val safe = addresses.filterNot { UrlValidator.isBlockedAddress(it) }
+            if (safe.isEmpty()) {
+                throw UnknownHostException("Résolution DNS bloquée vers une adresse interne.")
+            }
+            return safe
+        }
+    }
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(publicOnlyDns)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    suspend fun runAudit(
+        rawUrl: String,
+        onStep: (AuditStep, Int) -> Unit
+    ): Result<AuditReport> = withContext(Dispatchers.IO) {
+        try {
+            onStep(AuditStep.VALIDATING, 0)
+            val validation = UrlValidator.validate(rawUrl)
+            if (validation is UrlValidationResult.Invalid) {
+                return@withContext Result.failure(IllegalArgumentException(validation.errorMessageFr))
+            }
+            val target = validation as UrlValidationResult.Valid
+
+            onStep(AuditStep.CHECKING_REDIRECT, 1)
+            val redirectsToHttps = checkHttpToHttpsRedirect(target.httpUrl)
+
+            onStep(AuditStep.TLS_HANDSHAKE, 2)
+            val startTime = System.currentTimeMillis()
+            val primaryOutcome = fetchWithSafeRedirects(target.httpsUrl, allowHttpFallback = true)
+            val elapsedMs = System.currentTimeMillis() - startTime
+
+            val finalResponse = primaryOutcome.response
+            val finalUrl = finalResponse.request.url
+            val isHttps = finalUrl.isHttps
+            val statusCode = finalResponse.code
+            val headers = finalResponse.headers
+
+            val rawHeaderEntries = (0 until headers.size).map { idx ->
+                val name = headers.name(idx)
+                val value = if (name.equals("set-cookie", ignoreCase = true)) {
+                    redactCookieValue(headers.value(idx))
+                } else {
+                    headers.value(idx)
+                }
+                ResponseHeaderEntry(name = name, value = value)
+            }
+
+            val setCookies = headers.values("Set-Cookie")
+            val tlsDetails = extractTlsDetails(finalResponse, isHttps)
+            val securityTxtFound = if (isHttps) {
+                onStep(AuditStep.COOKIES_SECURITY_TXT, 4)
+                checkSecurityTxt(finalUrl)
+            } else {
+                onStep(AuditStep.COOKIES_SECURITY_TXT, 4)
+                false
+            }
+
+            onStep(AuditStep.HEADERS_ANALYSIS, 3)
+            val findings = mutableListOf<AuditFinding>()
+
+            // 1. HTTPS / TLS Transport
+            findings.add(evaluateHttpsTransport(isHttps, tlsDetails, primaryOutcome.tlsError))
+            if (isHttps) {
+                findings.add(evaluateTlsProtocol(tlsDetails))
+                findings.add(evaluateCertificateExpiry(tlsDetails))
+            }
+            findings.add(evaluateHttpRedirect(redirectsToHttps, isHttps))
+
+            // 2. Core OWASP HTTP Security Headers
+            findings.add(evaluateHsts(headers["Strict-Transport-Security"], isHttps))
+            findings.add(evaluateCsp(headers["Content-Security-Policy"]))
+            findings.add(evaluateXContentTypeOptions(headers["X-Content-Type-Options"]))
+            findings.add(
+                evaluateFrameProtection(
+                    xfo = headers["X-Frame-Options"],
+                    csp = headers["Content-Security-Policy"]
+                )
+            )
+            findings.add(evaluateReferrerPolicy(headers["Referrer-Policy"]))
+            findings.add(evaluatePermissionsPolicy(headers["Permissions-Policy"]))
+            findings.add(evaluateCoop(headers["Cross-Origin-Opener-Policy"]))
+            findings.add(evaluateCorp(headers["Cross-Origin-Resource-Policy"]))
+
+            // 3. CORS & Cookies
+            findings.add(
+                evaluateCors(
+                    acao = headers["Access-Control-Allow-Origin"],
+                    acac = headers["Access-Control-Allow-Credentials"]
+                )
+            )
+            findings.add(evaluateCookies(setCookies, isHttps))
+
+            // 4. Information disclosure & RFC 9116 security.txt
+            findings.add(evaluateServerDisclosure(headers))
+            findings.add(evaluateSecurityTxt(securityTxtFound))
+
+            onStep(AuditStep.SCORING, 5)
+            val score = calculateScore(findings, isHttps, tlsDetails)
+            val grade = scoreToGrade(score)
+
+            val sortedFindings = findings.sortedWith(
+                compareBy<AuditFinding> { it.severity.sortOrder }.thenBy { it.title }
+            )
+
+            Result.success(
+                AuditReport(
+                    targetUrl = target.httpsUrl.toString(),
+                    finalUrl = finalUrl.toString(),
+                    host = finalUrl.host,
+                    timestampMs = System.currentTimeMillis(),
+                    responseTimeMs = elapsedMs,
+                    httpStatusCode = statusCode,
+                    score = score,
+                    grade = grade,
+                    redirectsHttpToHttps = redirectsToHttps,
+                    hasSecurityTxt = securityTxtFound,
+                    tls = tlsDetails,
+                    findings = sortedFindings,
+                    rawHeaders = rawHeaderEntries
+                )
+            )
+        } catch (e: UnknownHostException) {
+            Result.failure(IOException("Impossible de résoudre ce domaine. Vérifiez l'URL ou votre connexion."))
+        } catch (e: IllegalArgumentException) {
+            Result.failure(e)
+        } catch (e: SSLHandshakeException) {
+            Result.failure(IOException("Échec de la négociation TLS : le certificat du serveur semble invalide ou non reconnu."))
+        } catch (e: IOException) {
+            Result.failure(IOException("Connexion impossible au site (${e.localizedMessage ?: "délai dépassé"})."))
+        } catch (e: Exception) {
+            Result.failure(IOException("Erreur inattendue lors de l'analyse passive."))
+        }
+    }
+
+    private data class FetchOutcome(val response: Response, val tlsError: String? = null)
+
+    private fun fetchWithSafeRedirects(startUrl: HttpUrl, allowHttpFallback: Boolean): FetchOutcome {
+        return try {
+            val response = followRedirectsSafely(startUrl)
+            FetchOutcome(response = response, tlsError = null)
+        } catch (e: SSLHandshakeException) {
+            if (allowHttpFallback && startUrl.isHttps) {
+                val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
+                val httpResp = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = httpResp, tlsError = e.message ?: "Certificat TLS rejeté")
+            } else {
+                throw e
+            }
+        } catch (e: SSLPeerUnverifiedException) {
+            if (allowHttpFallback && startUrl.isHttps) {
+                val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
+                val httpResp = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = httpResp, tlsError = "Nom d'hôte TLS non vérifié")
+            } else {
+                throw e
+            }
+        } catch (e: IOException) {
+            if (allowHttpFallback && startUrl.isHttps && e.message?.contains("résoudre", true) != true &&
+                e.message?.contains("interne", true) != true && e.message?.contains("bloqué", true) != true
+            ) {
+                val httpUrl = startUrl.newBuilder().scheme("http").port(80).build()
+                val httpResp = followRedirectsSafely(httpUrl)
+                FetchOutcome(response = httpResp, tlsError = "HTTPS indisponible sur le port 443")
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun followRedirectsSafely(initialUrl: HttpUrl): Response {
+        var currentUrl = initialUrl
+        repeat(5) {
+            if (!UrlValidator.isPublicHostName(currentUrl.host)) {
+                throw IllegalArgumentException("Redirection bloquée vers une adresse locale ou privée.")
+            }
+            val req = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+                .build()
+
+            val response = client.newCall(req).execute()
+            val code = response.code
+            val location = response.header("Location")
+            if (code in setOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
+                response.close()
+                val nextUrl = currentUrl.resolve(location)
+                    ?: throw IOException("En-tête Location invalide.")
+                if (nextUrl.scheme != "https" && nextUrl.scheme != "http") {
+                    throw IllegalArgumentException("Redirection bloquée vers un protocole non autorisé.")
+                }
+                if (nextUrl.username.isNotEmpty() || nextUrl.password.isNotEmpty()) {
+                    throw IllegalArgumentException("Redirection bloquée contenant des identifiants.")
+                }
+                if (!UrlValidator.isPublicHostName(nextUrl.host)) {
+                    throw IllegalArgumentException("Redirection bloquée vers un hôte privé.")
+                }
+                currentUrl = nextUrl
+            } else {
+                // Close body immediately: we only inspect headers and TLS metadata.
+                response.body?.close()
+                return response
+            }
+        }
+        throw IOException("Trop de redirections HTTP successives (limite de 5 atteinte).")
+    }
+
+    private fun checkHttpToHttpsRedirect(httpUrl: HttpUrl): Boolean? {
+        return try {
+            val req = Request.Builder()
+                .url(httpUrl)
+                .head()
+                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val location = resp.header("Location")
+                if (resp.code in setOf(301, 302, 307, 308) && !location.isNullOrBlank()) {
+                    val resolved = httpUrl.resolve(location)
+                    resolved?.isHttps == true
+                } else {
+                    false
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun checkSecurityTxt(baseUrl: HttpUrl): Boolean {
+        return try {
+            val secUrl = baseUrl.newBuilder()
+                .encodedPath("/.well-known/security.txt")
+                .query(null)
+                .fragment(null)
+                .build()
+            val req = Request.Builder()
+                .url(secUrl)
+                .get()
+                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                if (contentType.contains("html")) return false
+                val body = resp.body ?: return false
+                val source = body.source()
+                source.request(2048)
+                val preview = source.buffer.clone().readUtf8(minOf(source.buffer.size, 2048L))
+                preview.contains("Contact:", ignoreCase = true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractTlsDetails(response: Response, isHttps: Boolean): TlsDetails {
+        if (!isHttps) {
+            return TlsDetails(
+                isHttps = false,
+                protocol = null,
+                cipherSuite = null,
+                issuer = null,
+                subject = null,
+                validFromMs = null,
+                validUntilMs = null,
+                daysRemaining = null,
+                sanCount = 0
+            )
+        }
+        val handshake = response.handshake
+        val leafCert = handshake?.peerCertificates?.firstOrNull() as? X509Certificate
+        val validUntilMs = leafCert?.notAfter?.time
+        val daysRemaining = validUntilMs?.let {
+            TimeUnit.MILLISECONDS.toDays(it - System.currentTimeMillis())
+        }
+        val sanCount = try {
+            leafCert?.subjectAlternativeNames?.size ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        return TlsDetails(
+            isHttps = true,
+            protocol = handshake?.tlsVersion?.javaName,
+            cipherSuite = handshake?.cipherSuite?.javaName,
+            issuer = leafCert?.issuerX500Principal?.name?.let { extractCommonName(it) },
+            subject = leafCert?.subjectX500Principal?.name?.let { extractCommonName(it) },
+            validFromMs = leafCert?.notBefore?.time,
+            validUntilMs = validUntilMs,
+            daysRemaining = daysRemaining,
+            sanCount = sanCount
+        )
+    }
+
+    private fun extractCommonName(dn: String): String {
+        val cnMatch = Regex("(?:^|,\\s*)CN=([^,]+)").find(dn)
+        val orgMatch = Regex("(?:^|,\\s*)O=([^,]+)").find(dn)
+        return cnMatch?.groupValues?.get(1)?.trim()
+            ?: orgMatch?.groupValues?.get(1)?.trim()
+            ?: dn.take(48)
+    }
+
+    private fun redactCookieValue(rawCookie: String): String {
+        val parts = rawCookie.split(";")
+        if (parts.isEmpty()) return rawCookie
+        val nameValue = parts.first().split("=", limit = 2)
+        val redactedFirst = if (nameValue.size == 2) "${nameValue[0].trim()}=[masqué]" else nameValue[0].trim()
+        val attrs = parts.drop(1).map { it.trim() }
+        return (listOf(redactedFirst) + attrs).joinToString("; ")
+    }
+
+    private fun evaluateHttpsTransport(isHttps: Boolean, tls: TlsDetails, tlsError: String?): AuditFinding {
+        return if (isHttps && tls.protocol != null) {
+            AuditFinding(
+                id = "https_transport",
+                title = "Connexion HTTPS active",
+                headerName = "HTTPS / TLS",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.PASS,
+                summary = "Le trafic est chiffré entre le navigateur et le serveur.",
+                details = "Le site répond correctement en HTTPS via ${tls.protocol}.",
+                detectedValue = "${tls.protocol} · ${tls.cipherSuite ?: "inconnu"}",
+                recommendation = "Maintenez HTTPS activé sur l'ensemble du domaine et des sous-domaines.",
+                headerSnippet = "HTTPS actif (${tls.protocol})",
+                nginxSnippet = "listen 443 ssl http2;",
+                apacheSnippet = "SSLEngine on",
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "https_transport",
+                title = "HTTPS absent ou invalide",
+                headerName = "HTTPS / TLS",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.CRITICAL,
+                summary = tlsError ?: "Le site est accessible sans chiffrement TLS.",
+                details = "Sans HTTPS valide, les échanges (formulaires, cookies, contenus) peuvent être interceptés ou altérés sur le réseau.",
+                detectedValue = tlsError ?: "HTTP en clair",
+                recommendation = "Installez un certificat TLS valide (ex. Let's Encrypt) et forcez tout le trafic vers HTTPS.",
+                headerSnippet = "Redirection 301 HTTP -> HTTPS requise",
+                nginxSnippet = "server {\n  listen 80;\n  return 301 https://\$host\$request_uri;\n}",
+                apacheSnippet = "Redirect permanent / https://exemple.com/",
+                pointsDelta = -35
+            )
+        }
+    }
+
+    private fun evaluateTlsProtocol(tls: TlsDetails): AuditFinding {
+        val protocol = tls.protocol ?: "Inconnu"
+        return when (protocol) {
+            "TLSv1.3" -> AuditFinding(
+                id = "tls_version",
+                title = "Protocole TLS 1.3 moderne",
+                headerName = "TLS Version",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.PASS,
+                summary = "Le serveur utilise la version la plus récente et la plus sûre de TLS.",
+                details = "TLS 1.3 supprime les algorithmes obsolètes et accélère l'établissement de connexion chiffrée.",
+                detectedValue = protocol,
+                recommendation = "Conservez TLS 1.3 activé en priorité.",
+                headerSnippet = "TLSv1.3",
+                nginxSnippet = "ssl_protocols TLSv1.2 TLSv1.3;",
+                apacheSnippet = "SSLProtocol -all +TLSv1.2 +TLSv1.3",
+                pointsDelta = 0
+            )
+            "TLSv1.2" -> AuditFinding(
+                id = "tls_version",
+                title = "Protocole TLS 1.2 (correct)",
+                headerName = "TLS Version",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.LOW,
+                summary = "TLS 1.2 reste sûr, mais TLS 1.3 est recommandé.",
+                details = "La négociation a choisi TLS 1.2. Activer TLS 1.3 améliore la sécurité cryptographique et la latence.",
+                detectedValue = protocol,
+                recommendation = "Activez TLS 1.3 tout en gardant TLS 1.2 pour la compatibilité.",
+                headerSnippet = "TLSv1.2",
+                nginxSnippet = "ssl_protocols TLSv1.2 TLSv1.3;\nssl_prefer_server_ciphers off;",
+                apacheSnippet = "SSLProtocol -all +TLSv1.2 +TLSv1.3",
+                pointsDelta = -3
+            )
+            else -> AuditFinding(
+                id = "tls_version",
+                title = "Version TLS obsolète détectée",
+                headerName = "TLS Version",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.HIGH,
+                summary = "Le protocole $protocol n'est plus considéré comme sûr.",
+                details = "Les anciennes versions (TLS 1.0/1.1) présentent des faiblesses connues et doivent être désactivées.",
+                detectedValue = protocol,
+                recommendation = "Désactivez SSLv3, TLS 1.0 et TLS 1.1 ; n'autorisez que TLS 1.2 et 1.3.",
+                headerSnippet = "TLSv1.2 / TLSv1.3 uniquement",
+                nginxSnippet = "ssl_protocols TLSv1.2 TLSv1.3;",
+                apacheSnippet = "SSLProtocol -all +TLSv1.2 +TLSv1.3",
+                pointsDelta = -18
+            )
+        }
+    }
+
+    private fun evaluateCertificateExpiry(tls: TlsDetails): AuditFinding {
+        val days = tls.daysRemaining ?: return AuditFinding(
+            id = "cert_expiry",
+            title = "Expiration du certificat non vérifiable",
+            headerName = "Certificat X.509",
+            category = AuditCategory.TRANSPORT,
+            severity = AuditSeverity.LOW,
+            summary = "Impossible de lire la date d'expiration du certificat.",
+            details = "Vérifiez manuellement le renouvellement automatique de votre certificat TLS.",
+            detectedValue = null,
+            recommendation = "Surveillez l'expiration du certificat au moins 30 jours avant échéance.",
+            headerSnippet = "Renouvellement automatique recommandé",
+            nginxSnippet = "# Utilisez certbot renew --dry-run",
+            apacheSnippet = "# Utilisez certbot renew --dry-run",
+            pointsDelta = -2
+        )
+        val formattedDate = tls.validUntilMs?.let {
+            SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE).format(Date(it))
+        } ?: "—"
+
+        return when {
+            days < 0 -> AuditFinding(
+                id = "cert_expiry",
+                title = "Certificat TLS expiré",
+                headerName = "Certificat X.509",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.CRITICAL,
+                summary = "Le certificat a expiré le $formattedDate.",
+                details = "Les navigateurs affichent un avertissement bloquant pour tous les visiteurs.",
+                detectedValue = "Expiré depuis ${-days} j ($formattedDate)",
+                recommendation = "Renouvelez immédiatement le certificat TLS et automatisez son renouvellement.",
+                headerSnippet = "Certificat expiré",
+                nginxSnippet = "# certbot renew && systemctl reload nginx",
+                apacheSnippet = "# certbot renew && systemctl reload apache2",
+                pointsDelta = -25
+            )
+            days <= 14 -> AuditFinding(
+                id = "cert_expiry",
+                title = "Certificat TLS bientôt expiré",
+                headerName = "Certificat X.509",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.HIGH,
+                summary = "Expiration prévue dans $days jours ($formattedDate).",
+                details = "Un délai inférieur à 15 jours expose le site à une interruption imminente.",
+                detectedValue = "$days j restants ($formattedDate)",
+                recommendation = "Déclenchez le renouvellement du certificat et vérifiez la tâche cron/systemd.",
+                headerSnippet = "Expiration imminente",
+                nginxSnippet = "# certbot renew && systemctl reload nginx",
+                apacheSnippet = "# certbot renew && systemctl reload apache2",
+                pointsDelta = -10
+            )
+            days <= 30 -> AuditFinding(
+                id = "cert_expiry",
+                title = "Renouvellement TLS à surveiller",
+                headerName = "Certificat X.509",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.LOW,
+                summary = "Le certificat expire dans $days jours ($formattedDate).",
+                details = "Les certificats automatisés (ex. Let's Encrypt) se renouvellent généralement autour de 30 jours restants.",
+                detectedValue = "$days j restants ($formattedDate)",
+                recommendation = "Vérifiez que l'automatisation de renouvellement fonctionne sans erreur.",
+                headerSnippet = "Valide jusqu'au $formattedDate",
+                nginxSnippet = "# certbot renew --dry-run",
+                apacheSnippet = "# certbot renew --dry-run",
+                pointsDelta = -2
+            )
+            else -> AuditFinding(
+                id = "cert_expiry",
+                title = "Certificat TLS valide",
+                headerName = "Certificat X.509",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.PASS,
+                summary = "Expire dans $days jours ($formattedDate).",
+                details = "Émis par ${tls.issuer ?: "autorité reconnue"} (${tls.sanCount} noms couverts).",
+                detectedValue = "$days j restants ($formattedDate)",
+                recommendation = "Aucune action immédiate requise.",
+                headerSnippet = "Valide jusqu'au $formattedDate",
+                nginxSnippet = "# Renouvellement automatique OK",
+                apacheSnippet = "# Renouvellement automatique OK",
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateHttpRedirect(redirectsToHttps: Boolean?, isHttps: Boolean): AuditFinding {
+        return when {
+            redirectsToHttps == true -> AuditFinding(
+                id = "http_redirect",
+                title = "Redirection HTTP → HTTPS active",
+                headerName = "Redirection 301/308",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.PASS,
+                summary = "Les requêtes HTTP non chiffrées sont automatiquement redirigées vers HTTPS.",
+                details = "Cela réduit le risque qu'un visiteur reste accidentellement sur une connexion non chiffrée.",
+                detectedValue = "HTTP redirige vers HTTPS",
+                recommendation = "Préférez un code HTTP 301 ou 308 permanent et combinez-le avec HSTS.",
+                headerSnippet = "HTTP 301 -> https://...",
+                nginxSnippet = "return 301 https://\$host\$request_uri;",
+                apacheSnippet = "Redirect permanent / https://exemple.com/",
+                pointsDelta = 0
+            )
+            redirectsToHttps == false && isHttps -> AuditFinding(
+                id = "http_redirect",
+                title = "Redirection HTTP → HTTPS absente",
+                headerName = "Redirection 301/308",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.MEDIUM,
+                summary = "Le port 80 (HTTP) ne redirige pas immédiatement vers HTTPS.",
+                details = "Si un utilisateur saisit http://, la première requête reste exposée en clair.",
+                detectedValue = "Pas de redirection 3xx vers HTTPS",
+                recommendation = "Configurez une redirection permanente 301 ou 308 du port 80 vers HTTPS.",
+                headerSnippet = "HTTP/1.1 301 Moved Permanently",
+                nginxSnippet = "server {\n  listen 80;\n  return 301 https://\$host\$request_uri;\n}",
+                apacheSnippet = "RewriteEngine On\nRewriteCond %{HTTPS} off\nRewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]",
+                pointsDelta = -8
+            )
+            else -> AuditFinding(
+                id = "http_redirect",
+                title = "Port HTTP fermé ou inaccessible",
+                headerName = "Redirection 301/308",
+                category = AuditCategory.TRANSPORT,
+                severity = AuditSeverity.PASS,
+                summary = "Aucune réponse HTTP en clair détectée sur le port 80.",
+                details = if (isHttps) "Le serveur semble servir exclusivement en HTTPS ou filtrer le port 80." else "Vérifiez la configuration du port 80.",
+                detectedValue = "Aucune réponse sur HTTP:80",
+                recommendation = "Aucune action requise si HTTPS-only est voulu.",
+                headerSnippet = "Port 80 filtré",
+                nginxSnippet = "# Optionnel : redirection 301 sur le port 80",
+                apacheSnippet = "# Optionnel : redirection 301 sur le port 80",
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateHsts(value: String?, isHttps: Boolean): AuditFinding {
+        val headerName = "Strict-Transport-Security"
+        val recommendedHeader = "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload"
+        val nginx = "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\" always;"
+        val apache = "Header always set Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\""
+
+        if (!isHttps || value.isNullOrBlank()) {
+            return AuditFinding(
+                id = "hsts",
+                title = "En-tête HSTS manquant",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.HIGH,
+                summary = "Le navigateur n'est pas forcé de toujours utiliser HTTPS.",
+                details = "Sans HSTS, une attaque de rétrogradation (SSL stripping) peut tenter de ramener un visiteur vers HTTP lors de sa première visite.",
+                detectedValue = null,
+                recommendation = "Envoyez Strict-Transport-Security avec un max-age d'au moins 1 an (31536000 s).",
+                headerSnippet = recommendedHeader,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -12
+            )
+        }
+
+        val maxAge = Regex("max-age\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(value)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val hasIncludeSub = value.contains("includeSubDomains", ignoreCase = true)
+
+        return when {
+            maxAge < 15_552_000L -> AuditFinding(
+                id = "hsts",
+                title = "Durée HSTS trop courte",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "Le max-age ($maxAge s) est inférieur à 6 mois (15552000 s).",
+                details = "Une durée trop faible réduit fortement l'efficacité de la protection HSTS entre deux visites.",
+                detectedValue = value,
+                recommendation = "Augmentez max-age à 31536000 (1 an) et ajoutez includeSubDomains si compatible.",
+                headerSnippet = recommendedHeader,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -6
+            )
+            !hasIncludeSub -> AuditFinding(
+                id = "hsts",
+                title = "HSTS actif (sans includeSubDomains)",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "HSTS est bien configuré sur le domaine principal.",
+                details = "L'option includeSubDomains protège également tous vos sous-domaines si ils supportent tous HTTPS.",
+                detectedValue = value,
+                recommendation = "Ajoutez includeSubDomains lorsque tous vos sous-domaines utilisent HTTPS.",
+                headerSnippet = recommendedHeader,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -2
+            )
+            else -> AuditFinding(
+                id = "hsts",
+                title = "HSTS solidement configuré",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Le navigateur mémorise durablement l'obligation HTTPS.",
+                details = "Durée max-age de $maxAge secondes avec includeSubDomains activé.",
+                detectedValue = value,
+                recommendation = "Vous pouvez éventuellement inscrire le domaine sur hstspreload.org si preload est présent.",
+                headerSnippet = value,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateCsp(value: String?): AuditFinding {
+        val headerName = "Content-Security-Policy"
+        val recHeader = "Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        val nginx = "add_header Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'\" always;"
+        val apache = "Header always set Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'\""
+
+        if (value.isNullOrBlank()) {
+            return AuditFinding(
+                id = "csp",
+                title = "Politique CSP absente",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.HIGH,
+                summary = "Aucune règle ne limite l'origine des scripts et ressources.",
+                details = "Content-Security-Policy (CSP) est la principale défense en profondeur contre l'injection de scripts tiers (XSS) et le chargement de ressources non autorisées.",
+                detectedValue = null,
+                recommendation = "Déployez d'abord une CSP en mode Report-Only puis activez-la en mode bloquant.",
+                headerSnippet = recHeader,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -15
+            )
+        }
+
+        val lower = value.lowercase(Locale.ROOT)
+        val hasUnsafeInline = lower.contains("'unsafe-inline'")
+        val hasUnsafeEval = lower.contains("'unsafe-eval'")
+        val hasWildcardScript = Regex("script-src[^;]*\\*").containsMatchIn(lower)
+
+        return if (hasUnsafeEval || hasWildcardScript || (hasUnsafeInline && !lower.contains("nonce-") && !lower.contains("sha256-"))) {
+            val warnings = buildList {
+                if (hasUnsafeInline) add("'unsafe-inline'")
+                if (hasUnsafeEval) add("'unsafe-eval'")
+                if (hasWildcardScript) add("joker '*'")
+            }.joinToString(", ")
+            AuditFinding(
+                id = "csp",
+                title = "CSP présente mais permissive",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "Directives affaiblissantes détectées : $warnings.",
+                details = "Ces directives autorisent des scripts en ligne ou arbitraires, ce qui diminue la protection offerte par la CSP.",
+                detectedValue = value.take(260),
+                recommendation = "Remplacez 'unsafe-inline' et '*' par des nonces ou haches SHA-256 pour vos scripts.",
+                headerSnippet = recHeader,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -7
+            )
+        } else {
+            AuditFinding(
+                id = "csp",
+                title = "Politique CSP bien définie",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Le navigateur applique des restrictions strictes sur les ressources.",
+                details = "La CSP est active sans directive critique évidente ('unsafe-eval' ni joker script-src '*').",
+                detectedValue = value.take(260),
+                recommendation = "Continuez à auditer régulièrement vos directives CSP (notamment object-src 'none' et base-uri).",
+                headerSnippet = value.take(180),
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateXContentTypeOptions(value: String?): AuditFinding {
+        val headerName = "X-Content-Type-Options"
+        val rec = "X-Content-Type-Options: nosniff"
+        val nginx = "add_header X-Content-Type-Options \"nosniff\" always;"
+        val apache = "Header always set X-Content-Type-Options \"nosniff\""
+        return if (value?.trim().equals("nosniff", ignoreCase = true)) {
+            AuditFinding(
+                id = "x_content_type",
+                title = "Protection MIME-sniffing active",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Le navigateur respecte strictement le type Content-Type déclaré.",
+                details = "Empêche l'exécution accidentelle de fichiers texte ou images interprétés comme du JavaScript.",
+                detectedValue = value,
+                recommendation = "Conservez la valeur nosniff sur toutes les réponses.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "x_content_type",
+                title = "X-Content-Type-Options manquant",
+                headerName = headerName,
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "Le navigateur peut deviner le type MIME d'une réponse.",
+                details = "Sans nosniff, un fichier téléversé avec un type ambigu peut parfois être interprété comme un script exécutable.",
+                detectedValue = value,
+                recommendation = "Ajoutez systématiquement X-Content-Type-Options: nosniff.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -6
+            )
+        }
+    }
+
+    private fun evaluateFrameProtection(xfo: String?, csp: String?): AuditFinding {
+        val hasCspFrameAncestors = csp?.contains("frame-ancestors", ignoreCase = true) == true
+        val normalizedXfo = xfo?.trim()?.uppercase(Locale.ROOT)
+        val validXfo = normalizedXfo == "DENY" || normalizedXfo == "SAMEORIGIN"
+        val rec = "X-Frame-Options: DENY"
+        val nginx = "add_header X-Frame-Options \"DENY\" always;"
+        val apache = "Header always set X-Frame-Options \"DENY\""
+
+        return if (validXfo || hasCspFrameAncestors) {
+            AuditFinding(
+                id = "frame_protection",
+                title = "Protection anti-clickjacking active",
+                headerName = "X-Frame-Options / frame-ancestors",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "L'intégration du site dans une iframe tierce est restreinte.",
+                details = if (hasCspFrameAncestors) {
+                    "La directive CSP frame-ancestors protège efficacement contre le détournement de clics."
+                } else {
+                    "L'en-tête X-Frame-Options ($normalizedXfo) empêche le clickjacking."
+                },
+                detectedValue = xfo ?: "CSP frame-ancestors actif",
+                recommendation = "Combinez idéalement CSP frame-ancestors avec X-Frame-Options pour les anciens navigateurs.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "frame_protection",
+                title = "Risque de clickjacking (iframe)",
+                headerName = "X-Frame-Options",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "Ni X-Frame-Options ni CSP frame-ancestors n'ont été détectés.",
+                details = "Un site tiers peut afficher vos pages dans une iframe transparente pour tromper les clics d'utilisateurs.",
+                detectedValue = xfo,
+                recommendation = "Ajoutez X-Frame-Options: DENY (ou SAMEORIGIN) et CSP frame-ancestors 'none'.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -8
+            )
+        }
+    }
+
+    private fun evaluateReferrerPolicy(value: String?): AuditFinding {
+        val safePolicies = setOf(
+            "no-referrer",
+            "same-origin",
+            "strict-origin",
+            "strict-origin-when-cross-origin",
+            "no-referrer-when-downgrade"
+        )
+        val rec = "Referrer-Policy: strict-origin-when-cross-origin"
+        val nginx = "add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;"
+        val apache = "Header always set Referrer-Policy \"strict-origin-when-cross-origin\""
+
+        if (value.isNullOrBlank()) {
+            return AuditFinding(
+                id = "referrer_policy",
+                title = "Referrer-Policy manquant",
+                headerName = "Referrer-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "Le contrôle des URL transmises dans l'en-tête Referer n'est pas explicite.",
+                details = "Une politique stricte évite de divulguer des chemins internes ou paramètres sensibles à des domaines tiers.",
+                detectedValue = null,
+                recommendation = "Définissez strict-origin-when-cross-origin ou no-referrer.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -4
+            )
+        }
+
+        val tokens = value.split(",").map { it.trim().lowercase(Locale.ROOT) }
+        val effective = tokens.lastOrNull().orEmpty()
+        return if (effective in safePolicies) {
+            AuditFinding(
+                id = "referrer_policy",
+                title = "Referrer-Policy conforme",
+                headerName = "Referrer-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Les informations de provenance transmises sont correctement limitées.",
+                details = "Politique active : $effective.",
+                detectedValue = value,
+                recommendation = "Conservez cette configuration.",
+                headerSnippet = "Referrer-Policy: $effective",
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "referrer_policy",
+                title = "Referrer-Policy trop permissive",
+                headerName = "Referrer-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.MEDIUM,
+                summary = "La valeur '$effective' peut divulguer des URL complètes.",
+                details = "Des jetons ou identifiants présents dans l'URL risquent d'être envoyés à des services tiers.",
+                detectedValue = value,
+                recommendation = "Passez à strict-origin-when-cross-origin ou no-referrer.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -5
+            )
+        }
+    }
+
+    private fun evaluatePermissionsPolicy(value: String?): AuditFinding {
+        val rec = "Permissions-Policy: camera=(), microphone=(), geolocation=()"
+        val nginx = "add_header Permissions-Policy \"camera=(), microphone=(), geolocation=()\" always;"
+        val apache = "Header always set Permissions-Policy \"camera=(), microphone=(), geolocation=()\""
+
+        return if (!value.isNullOrBlank()) {
+            AuditFinding(
+                id = "permissions_policy",
+                title = "Permissions-Policy défini",
+                headerName = "Permissions-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "L'accès aux API sensibles du navigateur est encadré.",
+                details = "La restriction explicite de la caméra, du micro et de la géolocalisation limite la surface d'exposition.",
+                detectedValue = value.take(200),
+                recommendation = "Désactivez toutes les fonctionnalités navigateur inutiles à votre site.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "permissions_policy",
+                title = "Permissions-Policy absent",
+                headerName = "Permissions-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "Aucune restriction explicite sur les capteurs et API du navigateur.",
+                details = "Cet en-tête bloque les iframes tierces qui tenteraient d'utiliser caméra, micro ou géolocalisation.",
+                detectedValue = null,
+                recommendation = "Déclarez une Permissions-Policy restrictive selon les besoins réels de vos pages.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -3
+            )
+        }
+    }
+
+    private fun evaluateCoop(value: String?): AuditFinding {
+        val rec = "Cross-Origin-Opener-Policy: same-origin"
+        val nginx = "add_header Cross-Origin-Opener-Policy \"same-origin\" always;"
+        val apache = "Header always set Cross-Origin-Opener-Policy \"same-origin\""
+        val lower = value?.trim()?.lowercase(Locale.ROOT)
+        return if (lower == "same-origin" || lower == "same-origin-allow-popups") {
+            AuditFinding(
+                id = "coop",
+                title = "Isolation d'onglet COOP active",
+                headerName = "Cross-Origin-Opener-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "La fenêtre du navigateur est isolée des autres origines.",
+                details = "Protège contre certaines interactions inter-fenêtres et attaques par canaux auxiliaires.",
+                detectedValue = value,
+                recommendation = "Conservez COOP activé.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "coop",
+                title = "Cross-Origin-Opener-Policy absent",
+                headerName = "Cross-Origin-Opener-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "Isolation des contextes de navigation non activée.",
+                details = "COOP empêche un onglet externe de conserver une référence window.opener vers votre site.",
+                detectedValue = value,
+                recommendation = "Ajoutez same-origin (ou same-origin-allow-popups si vous utilisez des popups OAuth).",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -2
+            )
+        }
+    }
+
+    private fun evaluateCorp(value: String?): AuditFinding {
+        val rec = "Cross-Origin-Resource-Policy: same-origin"
+        val nginx = "add_header Cross-Origin-Resource-Policy \"same-origin\" always;"
+        val apache = "Header always set Cross-Origin-Resource-Policy \"same-origin\""
+        val lower = value?.trim()?.lowercase(Locale.ROOT)
+        return if (lower == "same-origin" || lower == "same-site" || lower == "cross-origin") {
+            AuditFinding(
+                id = "corp",
+                title = "Cross-Origin-Resource-Policy défini",
+                headerName = "Cross-Origin-Resource-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Le partage inter-origines des ressources est explicitement déclaré.",
+                details = "Politique active : $lower.",
+                detectedValue = value,
+                recommendation = "Préférez same-origin ou same-site pour les ressources privées.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "corp",
+                title = "Cross-Origin-Resource-Policy absent",
+                headerName = "Cross-Origin-Resource-Policy",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "Le chargement inter-origines des ressources n'est pas restreint.",
+                details = "CORP aide à empêcher des sites tiers d'embarquer ou lire certaines ressources sensibles.",
+                detectedValue = null,
+                recommendation = "Définissez CORP sur same-site ou same-origin lorsque possible.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -2
+            )
+        }
+    }
+
+    private fun evaluateCors(acao: String?, acac: String?): AuditFinding {
+        val wildcard = acao?.trim() == "*"
+        val credentials = acac?.trim().equals("true", ignoreCase = true)
+        return when {
+            wildcard && credentials -> AuditFinding(
+                id = "cors",
+                title = "Configuration CORS critique",
+                headerName = "Access-Control-Allow-Origin",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.CRITICAL,
+                summary = "CORS combine le joker '*' et Allow-Credentials: true.",
+                details = "Autoriser toutes les origines avec des identifiants expose les données de session à d'autres domaines.",
+                detectedValue = "ACAO: $acao | ACAC: $acac",
+                recommendation = "Remplacez '*' par une liste explicite de domaines de confiance.",
+                headerSnippet = "Access-Control-Allow-Origin: https://app.exemple.com",
+                nginxSnippet = "add_header Access-Control-Allow-Origin \"https://app.exemple.com\" always;",
+                apacheSnippet = "Header always set Access-Control-Allow-Origin \"https://app.exemple.com\"",
+                pointsDelta = -15
+            )
+            wildcard -> AuditFinding(
+                id = "cors",
+                title = "CORS ouvert à toutes les origines (*)",
+                headerName = "Access-Control-Allow-Origin",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.LOW,
+                summary = "N'importe quel domaine peut lire cette réponse via le navigateur.",
+                details = "Acceptable pour une API publique sans authentification, déconseillé pour des pages privées.",
+                detectedValue = acao,
+                recommendation = "Restreignez CORS aux seuls domaines nécessaires si la réponse est sensible.",
+                headerSnippet = "Access-Control-Allow-Origin: https://app.exemple.com",
+                nginxSnippet = "add_header Access-Control-Allow-Origin \"https://app.exemple.com\" always;",
+                apacheSnippet = "Header always set Access-Control-Allow-Origin \"https://app.exemple.com\"",
+                pointsDelta = -2
+            )
+            else -> AuditFinding(
+                id = "cors",
+                title = "Politique CORS prudente",
+                headerName = "Access-Control-Allow-Origin",
+                category = AuditCategory.HEADERS,
+                severity = AuditSeverity.PASS,
+                summary = "Aucune ouverture CORS wildcard dangereuse détectée.",
+                details = acao?.let { "Origine autorisée : $it" } ?: "Pas d'en-tête CORS ouvert renvoyé.",
+                detectedValue = acao ?: "Non défini (même origine par défaut)",
+                recommendation = "Maintenez une liste blanche explicite d'origines autorisées.",
+                headerSnippet = "Origine restreinte par défaut",
+                nginxSnippet = "# Aucun wildcard '*' configuré",
+                apacheSnippet = "# Aucun wildcard '*' configuré",
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateCookies(setCookies: List<String>, isHttps: Boolean): AuditFinding {
+        if (setCookies.isEmpty()) {
+            return AuditFinding(
+                id = "cookies",
+                title = "Aucun cookie déposé à l'accueil",
+                headerName = "Set-Cookie",
+                category = AuditCategory.COOKIES,
+                severity = AuditSeverity.PASS,
+                summary = "La réponse initiale n'a pas envoyé d'en-tête Set-Cookie.",
+                details = "Aucun attribut de cookie faible détecté lors de ce chargement passif.",
+                detectedValue = null,
+                recommendation = "Pour vos cookies de session, activez toujours Secure, HttpOnly et SameSite=Lax/Strict.",
+                headerSnippet = "Set-Cookie: session=...; Secure; HttpOnly; SameSite=Lax",
+                nginxSnippet = "proxy_cookie_path / \"/; Secure; HttpOnly; SameSite=Lax\";",
+                apacheSnippet = "Header edit Set-Cookie ^(.*)$ \$1;HttpOnly;Secure;SameSite=Lax",
+                pointsDelta = 0
+            )
+        }
+
+        val issues = mutableListOf<String>()
+        var missingSecure = 0
+        var missingHttpOnly = 0
+        var missingSameSite = 0
+
+        setCookies.forEach { cookie ->
+            val lower = cookie.lowercase(Locale.ROOT)
+            val name = cookie.substringBefore('=').trim()
+            if (!lower.contains("; secure") && !lower.endsWith("secure")) {
+                missingSecure++
+                issues.add("$name sans Secure")
+            }
+            if (!lower.contains("httponly")) {
+                missingHttpOnly++
+                issues.add("$name sans HttpOnly")
+            }
+            if (!lower.contains("samesite=")) {
+                missingSameSite++
+                issues.add("$name sans SameSite")
+            }
+        }
+
+        return if (issues.isEmpty()) {
+            AuditFinding(
+                id = "cookies",
+                title = "Attributs de cookies sécurisés",
+                headerName = "Set-Cookie",
+                category = AuditCategory.COOKIES,
+                severity = AuditSeverity.PASS,
+                summary = "${setCookies.size} cookie(s) vérifié(s) avec Secure, HttpOnly et SameSite.",
+                details = "Les drapeaux de protection recommandés contre le vol de session et le CSRF sont présents.",
+                detectedValue = "${setCookies.size} cookie(s) conformes",
+                recommendation = "Conservez ces attributs sur tous les cookies d'authentification.",
+                headerSnippet = "Set-Cookie: id=...; Secure; HttpOnly; SameSite=Lax",
+                nginxSnippet = "proxy_cookie_path / \"/; Secure; HttpOnly; SameSite=Lax\";",
+                apacheSnippet = "Header edit Set-Cookie ^(.*)$ \$1;HttpOnly;Secure;SameSite=Lax",
+                pointsDelta = 0
+            )
+        } else {
+            val severity = if (missingSecure > 0 && isHttps) AuditSeverity.HIGH else AuditSeverity.MEDIUM
+            val delta = -(minOf(missingSecure * 4 + missingHttpOnly * 3 + missingSameSite * 2, 12))
+            AuditFinding(
+                id = "cookies",
+                title = "Cookies avec drapeaux manquants",
+                headerName = "Set-Cookie",
+                category = AuditCategory.COOKIES,
+                severity = severity,
+                summary = "${issues.size} attribut(s) de sécurité absent(s) sur ${setCookies.size} cookie(s).",
+                details = "Détails : ${issues.take(6).joinToString(" · ")}.",
+                detectedValue = setCookies.joinToString("\n") { redactCookieValue(it) }.take(240),
+                recommendation = "Ajoutez Secure, HttpOnly et SameSite=Lax (ou Strict) sur les cookies sensibles.",
+                headerSnippet = "Set-Cookie: session=...; Secure; HttpOnly; SameSite=Lax",
+                nginxSnippet = "proxy_cookie_path / \"/; Secure; HttpOnly; SameSite=Lax\";",
+                apacheSnippet = "Header edit Set-Cookie ^(.*)$ \$1;HttpOnly;Secure;SameSite=Lax",
+                pointsDelta = delta
+            )
+        }
+    }
+
+    private fun evaluateServerDisclosure(headers: okhttp3.Headers): AuditFinding {
+        val exposed = mutableListOf<String>()
+        listOf("Server", "X-Powered-By", "X-AspNet-Version", "X-AspNetMvc-Version").forEach { name ->
+            val v = headers[name]
+            if (!v.isNullOrBlank()) {
+                val hasVersion = Regex("\\d+\\.\\d+").containsMatchIn(v)
+                if (name != "Server" || hasVersion) {
+                    exposed.add("$name: $v")
+                }
+            }
+        }
+        return if (exposed.isEmpty()) {
+            AuditFinding(
+                id = "server_disclosure",
+                title = "Empreinte serveur discrète",
+                headerName = "Server / X-Powered-By",
+                category = AuditCategory.DISCLOSURE,
+                severity = AuditSeverity.PASS,
+                summary = "Aucune version logicielle détaillée n'est divulguée.",
+                details = "Masquer les versions techniques complique le ciblage opportuniste par version.",
+                detectedValue = headers["Server"] ?: "Non divulgué",
+                recommendation = "Maintenez les bannières serveur minimales.",
+                headerSnippet = "server_tokens off;",
+                nginxSnippet = "server_tokens off;",
+                apacheSnippet = "ServerTokens Prod\nServerSignature Off",
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "server_disclosure",
+                title = "Versions serveur divulguées",
+                headerName = "Server / X-Powered-By",
+                category = AuditCategory.DISCLOSURE,
+                severity = AuditSeverity.LOW,
+                summary = "Des en-têtes exposent la pile technique ou son numéro de version.",
+                details = "En-têtes repérés : ${exposed.joinToString(" · ")}.",
+                detectedValue = exposed.joinToString(" | "),
+                recommendation = "Masquez les numéros de version dans Server et supprimez X-Powered-By.",
+                headerSnippet = "Supprimer X-Powered-By / masquer version Server",
+                nginxSnippet = "server_tokens off;\nproxy_hide_header X-Powered-By;",
+                apacheSnippet = "ServerTokens Prod\nServerSignature Off\nHeader unset X-Powered-By",
+                pointsDelta = -3
+            )
+        }
+    }
+
+    private fun evaluateSecurityTxt(found: Boolean): AuditFinding {
+        return if (found) {
+            AuditFinding(
+                id = "security_txt",
+                title = "Fichier security.txt publié",
+                headerName = "RFC 9116",
+                category = AuditCategory.DISCLOSURE,
+                severity = AuditSeverity.PASS,
+                summary = "Un canal officiel de signalement de failles est présent.",
+                details = "Le fichier /.well-known/security.txt facilite le signalement responsable par les chercheurs.",
+                detectedValue = "Présent (Contact: détecté)",
+                recommendation = "Pensez à maintenir la date Expires à jour.",
+                headerSnippet = "/.well-known/security.txt",
+                nginxSnippet = "# Fichier déjà en place",
+                apacheSnippet = "# Fichier déjà en place",
+                pointsDelta = 0
+            )
+        } else {
+            AuditFinding(
+                id = "security_txt",
+                title = "security.txt non trouvé",
+                headerName = "RFC 9116",
+                category = AuditCategory.DISCLOSURE,
+                severity = AuditSeverity.LOW,
+                summary = "Aucun fichier /.well-known/security.txt valide détecté.",
+                details = "Recommandé par la RFC 9116 pour indiquer comment contacter votre équipe sécurité.",
+                detectedValue = null,
+                recommendation = "Publiez un court fichier texte avec vos champs Contact et Expires.",
+                headerSnippet = "Contact: mailto:security@exemple.com\nExpires: 2027-12-31T00:00:00.000Z",
+                nginxSnippet = "location = /.well-known/security.txt {\n  default_type text/plain;\n}",
+                apacheSnippet = "# Placer dans /.well-known/security.txt",
+                pointsDelta = -1
+            )
+        }
+    }
+
+    private fun calculateScore(findings: List<AuditFinding>, isHttps: Boolean, tls: TlsDetails): Int {
+        val raw = 100 + findings.sumOf { it.pointsDelta }
+        val bounded = raw.coerceIn(0, 100)
+        return when {
+            !isHttps -> minOf(bounded, 40)
+            tls.daysRemaining != null && tls.daysRemaining < 0 -> minOf(bounded, 35)
+            else -> bounded
+        }
+    }
+
+    private fun scoreToGrade(score: Int): String = when {
+        score >= 95 -> "A+"
+        score >= 85 -> "A"
+        score >= 70 -> "B"
+        score >= 55 -> "C"
+        score >= 40 -> "D"
+        score >= 25 -> "E"
+        else -> "F"
+    }
+}

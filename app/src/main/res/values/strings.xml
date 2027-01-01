@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">WebGuard</string>
+    <string name="tab_scanner">Scanner</string>
+    <string name="tab_history">Historique</string>
+    <string name="tab_guide">Guide</string>
+    <string name="hero_title">Audit de sécurité web</string>
+    <string name="hero_subtitle">Analyse passive des en-têtes HTTP, du certificat TLS, des cookies et des redirections HTTPS.</string>
+    <string name="passive_notice">Contrôle défensif non intrusif uniquement. Aucune attaque ni test d\'intrusion n\'est exécuté.</string>
+    <string name="url_label">URL du site à analyser</string>
+    <string name="url_placeholder">exemple.com ou https://exemple.com</string>
+    <string name="scan_button">Lancer l\'audit</string>
+    <string name="scanning_label">Analyse en cours…</string>
+    <string name="quick_examples">Exemples publics</string>
+    <string name="recent_audits">Derniers audits</string>
+    <string name="view_all">Tout voir</string>
+    <string name="report_title">Rapport d\'audit</string>
+    <string name="share_report">Partager le rapport</string>
+    <string name="rescan_button">Relancer</string>
+    <string name="back_content_description">Retour</string>
+    <string name="clear_url_description">Effacer l\'URL</string>
+    <string name="copy_snippet">Copier</string>
+    <string name="copied_feedback">Configuration copiée</string>
+    <string name="history_title">Historique des audits</string>
+    <string name="history_search_hint">Rechercher un domaine…</string>
+    <string name="history_empty_title">Aucun audit enregistré</string>
+    <string name="history_empty_subtitle">Analysez une première URL pour suivre l\'évolution de sa posture de sécurité ici.</string>
+    <string name="clear_history">Vider</string>
+    <string name="delete_item_description">Supprimer l\'audit</string>
+    <string name="guide_title">Guide défensif OWASP</string>
+    <string name="guide_subtitle">Bonnes pratiques pour renforcer la sécurité HTTP et TLS d\'un site web.</string>
+</resources>

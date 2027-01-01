@@ -1,0 +1,680 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.AuditFinding
+import com.example.model.AuditReport
+import com.example.model.AuditSeverity
+import com.example.model.FindingFilter
+import com.example.model.ResponseHeaderEntry
+import com.example.ui.components.CodeSnippetBox
+import com.example.ui.components.SecurityScoreGauge
+import com.example.ui.components.SeverityChip
+import com.example.ui.components.formatAuditTimestamp
+import com.example.ui.components.severityColors
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.WebGuardColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReportScreen(
+    report: AuditReport,
+    filter: FindingFilter,
+    isRescanning: Boolean,
+    shareTextProvider: (AuditReport) -> String,
+    onFilterChange: (FindingFilter) -> Unit,
+    onRescan: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showRawHeaders by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = onBack)
+
+    val filteredFindings = remember(report.findings, filter) {
+        when (filter) {
+            FindingFilter.ALL -> report.findings
+            FindingFilter.ISSUES -> report.findings.filter { it.severity != AuditSeverity.PASS }
+            FindingFilter.PASSED -> report.findings.filter { it.severity == AuditSeverity.PASS }
+        }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = report.host,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "HTTP ${report.httpStatusCode} · ${report.responseTimeMs} ms",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("report_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.back_content_description)
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = onRescan,
+                        enabled = !isRescanning,
+                        modifier = Modifier.testTag("report_rescan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.rescan_button)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Rapport WebGuard — ${report.host}")
+                                putExtra(Intent.EXTRA_TEXT, shareTextProvider(report))
+                            }
+                            context.startActivity(
+                                Intent.createChooser(sendIntent, "Partager le rapport")
+                            )
+                        },
+                        modifier = Modifier.testTag("report_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.share_report)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                )
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    ReportSummaryHeroCard(report = report)
+                }
+
+                item {
+                    TlsDetailsCard(report = report)
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FindingFilter.entries.forEach { option ->
+                            val count = when (option) {
+                                FindingFilter.ALL -> report.findings.size
+                                FindingFilter.ISSUES -> report.findings.count { it.severity != AuditSeverity.PASS }
+                                FindingFilter.PASSED -> report.passedCount
+                            }
+                            FilterChip(
+                                selected = filter == option,
+                                onClick = { onFilterChange(option) },
+                                label = {
+                                    Text("${option.labelFr} ($count)")
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier.testTag("filter_chip_${option.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                items(filteredFindings, key = { it.id }) { finding ->
+                    FindingExpandableCard(finding = finding)
+                }
+
+                item {
+                    RawHeadersAccordionCard(
+                        headers = report.rawHeaders,
+                        expanded = showRawHeaders,
+                        onToggle = { showRawHeaders = !showRawHeaders }
+                    )
+                }
+
+                item {
+                    Text(
+                        text = stringResource(R.string.passive_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportSummaryHeroCard(report: AuditReport) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SecurityScoreGauge(score = report.score, grade = report.grade, size = 152.dp)
+
+            Text(
+                text = report.finalUrl,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SummaryStatTile(
+                    label = "Conformes",
+                    value = report.passedCount.toString(),
+                    color = WebGuardColors.semantic.success,
+                    bg = WebGuardColors.semantic.successContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatTile(
+                    label = "Alertes",
+                    value = report.warningCount.toString(),
+                    color = WebGuardColors.semantic.warning,
+                    bg = WebGuardColors.semantic.warningContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatTile(
+                    label = "Critiques",
+                    value = report.criticalCount.toString(),
+                    color = MaterialTheme.colorScheme.error,
+                    bg = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = "Analysé le ${formatAuditTimestamp(report.timestampMs)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryStatTile(
+    label: String,
+    value: String,
+    color: Color,
+    bg: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = bg
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                color = color
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = color
+            )
+        }
+    }
+}
+
+@Composable
+private fun TlsDetailsCard(report: AuditReport) {
+    val tls = report.tls
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE) }
+    val expiryText = tls.validUntilMs?.let { dateFmt.format(Date(it)) } ?: "—"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (tls.isHttps) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    contentDescription = null,
+                    tint = if (tls.isHttps) WebGuardColors.semantic.success else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Transport & Certificat TLS",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow("Protocole", tls.protocol ?: "HTTP non chiffré")
+            KeyValueRow("Chiffrement", tls.cipherSuite ?: "—", mono = true)
+            KeyValueRow("Autorité (Issuer)", tls.issuer ?: "—")
+            KeyValueRow(
+                "Expiration",
+                if (tls.daysRemaining != null) "$expiryText (${tls.daysRemaining} j restants)" else expiryText
+            )
+            KeyValueRow(
+                "Redirection HTTP→HTTPS",
+                when (report.redirectsHttpToHttps) {
+                    true -> "Active"
+                    false -> "Absente"
+                    null -> "Port 80 fermé / filtré"
+                }
+            )
+            KeyValueRow(
+                "security.txt (RFC 9116)",
+                if (report.hasSecurityTxt) "Publié" else "Non trouvé"
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeyValueRow(label: String, value: String, mono: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.44f)
+        )
+        Text(
+            text = value,
+            style = if (mono) {
+                MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily)
+            } else {
+                MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.56f)
+        )
+    }
+}
+
+@Composable
+private fun FindingExpandableCard(finding: AuditFinding) {
+    var expanded by remember(finding.id) {
+        mutableStateOf(finding.severity == AuditSeverity.CRITICAL || finding.severity == AuditSeverity.HIGH)
+    }
+    var snippetTab by remember(finding.id) { mutableIntStateOf(0) }
+    val (accent, _) = severityColors(finding.severity)
+
+    val statusIcon = when (finding.severity) {
+        AuditSeverity.PASS -> Icons.Rounded.CheckCircle
+        AuditSeverity.LOW -> Icons.Outlined.Info
+        AuditSeverity.MEDIUM -> Icons.Rounded.Warning
+        AuditSeverity.HIGH, AuditSeverity.CRITICAL -> Icons.Rounded.Error
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("finding_card_${finding.id}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (expanded) accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    imageVector = statusIcon,
+                    contentDescription = finding.severity.labelFr,
+                    tint = accent,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = finding.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        SeverityChip(severity = finding.severity)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = finding.headerName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = finding.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Réduire" else "Développer",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .size(22.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = finding.details,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    if (!finding.detectedValue.isNullOrBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Valeur détectée",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = finding.detectedValue,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Recommandation défensive",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = finding.recommendation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (finding.severity != AuditSeverity.PASS) {
+                        val tabs = listOf("En-tête", "Nginx", "Apache")
+                        TabRow(
+                            selectedTabIndex = snippetTab,
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            tabs.forEachIndexed { idx, title ->
+                                Tab(
+                                    selected = snippetTab == idx,
+                                    onClick = { snippetTab = idx },
+                                    text = { Text(title, style = MaterialTheme.typography.labelMedium) }
+                                )
+                            }
+                        }
+                        val snippet = when (snippetTab) {
+                            0 -> finding.headerSnippet
+                            1 -> finding.nginxSnippet
+                            else -> finding.apacheSnippet
+                        }
+                        CodeSnippetBox(
+                            code = snippet,
+                            label = tabs[snippetTab],
+                            testTag = "copy_${finding.id}_snippet"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RawHeadersAccordionCard(
+    headers: List<ResponseHeaderEntry>,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(16.dp)
+                    .testTag("raw_headers_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "En-têtes HTTP bruts (${headers.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Masquer" else "Afficher",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (headers.isEmpty()) {
+                        Text(
+                            text = "Aucun en-tête retourné.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        headers.forEach { entry ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = entry.value,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

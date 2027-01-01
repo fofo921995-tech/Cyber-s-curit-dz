@@ -1,0 +1,6 @@
+{
+  "name": "WebGuard",
+  "description": "Audit passif et défensif de la sécurité d'un site web à partir de son URL (en-têtes HTTP, certificat TLS, cookies et redirection HTTPS).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
