@@ -111,3 +111,38 @@ sealed interface ScanUiState {
     data class Scanning(val url: String, val currentStep: AuditStep, val stepIndex: Int) : ScanUiState
     data class Error(val message: String) : ScanUiState
 }
+
+enum class GuideSubTab(val labelFr: String) {
+    HEADERS("En-têtes"),
+    CHECKLIST("Checklist"),
+    GENERATOR("Générateur")
+}
+
+enum class ChecklistCategory(val labelFr: String) {
+    ALL("Tout"),
+    OWASP("OWASP Top 10"),
+    PCI_DSS("Paiements / PCI-DSS"),
+    INFRA("Serveur & TLS")
+}
+
+data class ChecklistItem(
+    val id: String,
+    val code: String,
+    val title: String,
+    val description: String,
+    val recommendation: String,
+    val category: ChecklistCategory
+)
+
+data class HardeningOptions(
+    val enableHsts: Boolean = true,
+    val enableHstsPreload: Boolean = false,
+    val enableCsp: Boolean = true,
+    val enableXfoDeny: Boolean = true,
+    val enableNosniff: Boolean = true,
+    val enableReferrerStrict: Boolean = true,
+    val enablePermissionsPolicy: Boolean = true,
+    val enableCoopCorp: Boolean = true,
+    val hideServerTokens: Boolean = true
+)
+

@@ -10,7 +10,10 @@ import com.example.model.AppTab
 import com.example.model.AuditReport
 import com.example.model.AuditSeverity
 import com.example.model.AuditStep
+import com.example.model.ChecklistCategory
 import com.example.model.FindingFilter
+import com.example.model.GuideSubTab
+import com.example.model.HardeningOptions
 import com.example.model.ScanUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,7 +28,8 @@ import java.util.Locale
 
 class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = AuditRepository(AuditDatabase.getInstance(application).auditDao())
+    private val database = AuditDatabase.getInstance(application)
+    private val repository = AuditRepository(database.auditDao(), database.checklistDao())
     private val auditEngine = SecurityAuditEngine()
 
     private val _urlInput = MutableStateFlow("")
@@ -36,6 +40,22 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTab = MutableStateFlow(AppTab.SCANNER)
     val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
+
+    private val _guideSubTab = MutableStateFlow(GuideSubTab.HEADERS)
+    val guideSubTab: StateFlow<GuideSubTab> = _guideSubTab.asStateFlow()
+
+    private val _checklistCategory = MutableStateFlow(ChecklistCategory.ALL)
+    val checklistCategory: StateFlow<ChecklistCategory> = _checklistCategory.asStateFlow()
+
+    private val _hardeningOptions = MutableStateFlow(HardeningOptions())
+    val hardeningOptions: StateFlow<HardeningOptions> = _hardeningOptions.asStateFlow()
+
+    val checkedChecklistIds: StateFlow<Set<String>> = repository.checkedChecklistIds
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptySet()
+        )
 
     private val _selectedReport = MutableStateFlow<AuditReport?>(null)
     val selectedReport: StateFlow<AuditReport?> = _selectedReport.asStateFlow()
@@ -79,6 +99,31 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         _activeTab.value = tab
+    }
+
+    fun selectGuideSubTab(subTab: GuideSubTab) {
+        _guideSubTab.value = subTab
+    }
+
+    fun selectChecklistCategory(category: ChecklistCategory) {
+        _checklistCategory.value = category
+    }
+
+    fun toggleChecklistItem(id: String) {
+        val currentlyChecked = id in checkedChecklistIds.value
+        viewModelScope.launch {
+            repository.setChecklistChecked(id = id, checked = !currentlyChecked)
+        }
+    }
+
+    fun resetChecklist() {
+        viewModelScope.launch {
+            repository.resetChecklist()
+        }
+    }
+
+    fun updateHardeningOptions(transform: (HardeningOptions) -> HardeningOptions) {
+        _hardeningOptions.value = transform(_hardeningOptions.value)
     }
 
     fun onHistoryQueryChange(query: String) {

@@ -224,7 +224,23 @@ private fun TabContent(
                 onDeleteReport = viewModel::deleteReport,
                 onClearAll = viewModel::clearHistory
             )
-            AppTab.GUIDE -> GuideScreen()
+            AppTab.GUIDE -> {
+                val guideSubTab by viewModel.guideSubTab.collectAsStateWithLifecycle()
+                val checklistCategory by viewModel.checklistCategory.collectAsStateWithLifecycle()
+                val checkedIds by viewModel.checkedChecklistIds.collectAsStateWithLifecycle()
+                val hardeningOptions by viewModel.hardeningOptions.collectAsStateWithLifecycle()
+                GuideScreen(
+                    subTab = guideSubTab,
+                    checklistCategory = checklistCategory,
+                    checkedIds = checkedIds,
+                    hardeningOptions = hardeningOptions,
+                    onSubTabChange = viewModel::selectGuideSubTab,
+                    onCategoryChange = viewModel::selectChecklistCategory,
+                    onToggleChecklistItem = viewModel::toggleChecklistItem,
+                    onResetChecklist = viewModel::resetChecklist,
+                    onUpdateHardeningOptions = viewModel::updateHardeningOptions
+                )
+            }
         }
     }
 }

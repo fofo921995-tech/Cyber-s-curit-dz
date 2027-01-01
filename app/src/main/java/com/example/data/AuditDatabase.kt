@@ -62,13 +62,44 @@ interface AuditDao {
     suspend fun deleteAll()
 }
 
-@Database(entities = [AuditRecordEntity::class], version = 1, exportSchema = false)
+@Entity(tableName = "checklist_states")
+data class ChecklistStateEntity(
+    @PrimaryKey val id: String,
+    val checked: Boolean
+)
+
+@Dao
+interface ChecklistDao {
+    @Query("SELECT id FROM checklist_states WHERE checked = 1")
+    fun observeCheckedIds(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun setChecked(state: ChecklistStateEntity)
+
+    @Query("DELETE FROM checklist_states")
+    suspend fun clearAll()
+}
+
+@Database(
+    entities = [AuditRecordEntity::class, ChecklistStateEntity::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class AuditDatabase : RoomDatabase() {
     abstract fun auditDao(): AuditDao
+    abstract fun checklistDao(): ChecklistDao
 
     companion object {
         @Volatile
         private var INSTANCE: AuditDatabase? = null
+
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `checklist_states` (`id` TEXT NOT NULL, `checked` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
 
         fun getInstance(context: Context): AuditDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -76,7 +107,10 @@ abstract class AuditDatabase : RoomDatabase() {
                     context.applicationContext,
                     AuditDatabase::class.java,
                     "webguard_audit.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
@@ -219,10 +253,16 @@ object AuditCodec {
     }
 }
 
-class AuditRepository(private val dao: AuditDao) {
+class AuditRepository(
+    private val dao: AuditDao,
+    private val checklistDao: ChecklistDao
+) {
     val allReports: Flow<List<AuditReport>> = dao.observeAll().map { entities ->
         entities.map { AuditCodec.fromEntity(it) }
     }
+
+    val checkedChecklistIds: Flow<Set<String>> = checklistDao.observeCheckedIds()
+        .map { it.toSet() }
 
     suspend fun save(report: AuditReport): AuditReport {
         val id = dao.insert(AuditCodec.toEntity(report))
@@ -232,4 +272,12 @@ class AuditRepository(private val dao: AuditDao) {
     suspend fun deleteById(id: Long) = dao.deleteById(id)
 
     suspend fun clearAll() = dao.deleteAll()
+
+    suspend fun setChecklistChecked(id: String, checked: Boolean) {
+        checklistDao.setChecked(ChecklistStateEntity(id = id, checked = checked))
+    }
+
+    suspend fun resetChecklist() {
+        checklistDao.clearAll()
+    }
 }
