@@ -109,7 +109,7 @@ class SecurityAuditEngine {
             }
             findings.add(evaluateHttpRedirect(redirectsToHttps, isHttps))
 
-            // 2. Core OWASP HTTP Security Headers
+            // 2. Core OWASP HTTP Security Headers & Defensive Domain Hygiene
             findings.add(evaluateHsts(headers["Strict-Transport-Security"], isHttps))
             findings.add(evaluateCsp(headers["Content-Security-Policy"]))
             findings.add(evaluateXContentTypeOptions(headers["X-Content-Type-Options"]))
@@ -119,6 +119,23 @@ class SecurityAuditEngine {
                     csp = headers["Content-Security-Policy"]
                 )
             )
+            findings.add(evaluateMixedContent(headers["Content-Security-Policy"], isHttps))
+            findings.add(
+                evaluateXssDefenseSummary(
+                    csp = headers["Content-Security-Policy"],
+                    xContentType = headers["X-Content-Type-Options"],
+                    setCookies = setCookies
+                )
+            )
+            findings.add(
+                evaluateCsrfDefenseSummary(
+                    setCookies = setCookies,
+                    acao = headers["Access-Control-Allow-Origin"],
+                    acac = headers["Access-Control-Allow-Credentials"]
+                )
+            )
+            findings.add(evaluateAuthCacheHygiene(headers, isHttps, setCookies))
+            findings.add(evaluateDataLeakPrevention(headers, isHttps))
             findings.add(evaluateReferrerPolicy(headers["Referrer-Policy"]))
             findings.add(evaluatePermissionsPolicy(headers["Permissions-Policy"]))
             findings.add(evaluateCoop(headers["Cross-Origin-Opener-Policy"]))
@@ -133,8 +150,9 @@ class SecurityAuditEngine {
             )
             findings.add(evaluateCookies(setCookies, isHttps))
 
-            // 4. Information disclosure & RFC 9116 security.txt
+            // 4. Server/RCE surface hygiene, disclosure & RFC 9116 security.txt
             findings.add(evaluateServerDisclosure(headers))
+            findings.add(evaluateServerExecutionHygiene(headers))
             findings.add(evaluateSecurityTxt(securityTxtFound))
 
             onStep(AuditStep.SCORING, 5)
@@ -219,7 +237,7 @@ class SecurityAuditEngine {
             val req = Request.Builder()
                 .url(currentUrl)
                 .get()
-                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .header("User-Agent", "213WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
                 .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
                 .build()
 
@@ -254,7 +272,7 @@ class SecurityAuditEngine {
             val req = Request.Builder()
                 .url(httpUrl)
                 .head()
-                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .header("User-Agent", "213WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
                 .build()
             client.newCall(req).execute().use { resp ->
                 val location = resp.header("Location")
@@ -280,7 +298,7 @@ class SecurityAuditEngine {
             val req = Request.Builder()
                 .url(secUrl)
                 .get()
-                .header("User-Agent", "WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
+                .header("User-Agent", "213WebGuard-PassiveAuditor/1.0 (+defensive-header-check)")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return false
@@ -729,7 +747,7 @@ class SecurityAuditEngine {
                 id = "x_content_type",
                 title = "Protection MIME-sniffing active",
                 headerName = headerName,
-                category = AuditCategory.HEADERS,
+                category = AuditCategory.XSS,
                 severity = AuditSeverity.PASS,
                 summary = "Le navigateur respecte strictement le type Content-Type déclaré.",
                 details = "Empêche l'exécution accidentelle de fichiers texte ou images interprétés comme du JavaScript.",
@@ -745,7 +763,7 @@ class SecurityAuditEngine {
                 id = "x_content_type",
                 title = "X-Content-Type-Options manquant",
                 headerName = headerName,
-                category = AuditCategory.HEADERS,
+                category = AuditCategory.XSS,
                 severity = AuditSeverity.MEDIUM,
                 summary = "Le navigateur peut deviner le type MIME d'une réponse.",
                 details = "Sans nosniff, un fichier téléversé avec un type ambigu peut parfois être interprété comme un script exécutable.",
@@ -772,7 +790,7 @@ class SecurityAuditEngine {
                 id = "frame_protection",
                 title = "Protection anti-clickjacking active",
                 headerName = "X-Frame-Options / frame-ancestors",
-                category = AuditCategory.HEADERS,
+                category = AuditCategory.CLICKJACKING,
                 severity = AuditSeverity.PASS,
                 summary = "L'intégration du site dans une iframe tierce est restreinte.",
                 details = if (hasCspFrameAncestors) {
@@ -792,7 +810,7 @@ class SecurityAuditEngine {
                 id = "frame_protection",
                 title = "Risque de clickjacking (iframe)",
                 headerName = "X-Frame-Options",
-                category = AuditCategory.HEADERS,
+                category = AuditCategory.CLICKJACKING,
                 severity = AuditSeverity.MEDIUM,
                 summary = "Ni X-Frame-Options ni CSP frame-ancestors n'ont été détectés.",
                 details = "Un site tiers peut afficher vos pages dans une iframe transparente pour tromper les clics d'utilisateurs.",
@@ -1203,6 +1221,322 @@ class SecurityAuditEngine {
                 pointsDelta = -1
             )
         }
+    }
+
+    private fun evaluateMixedContent(csp: String?, isHttps: Boolean): AuditFinding {
+        val lower = csp?.lowercase(Locale.ROOT).orEmpty()
+        val hasUpgrade = lower.contains("upgrade-insecure-requests")
+        val hasBlockMixed = lower.contains("block-all-mixed-content")
+        val rec = "Content-Security-Policy: upgrade-insecure-requests;"
+        val nginx = "add_header Content-Security-Policy \"upgrade-insecure-requests;\" always;"
+        val apache = "Header always set Content-Security-Policy \"upgrade-insecure-requests;\""
+
+        return when {
+            !isHttps -> AuditFinding(
+                id = "mixed_content",
+                title = "Scripts / contenu mixte non protégés",
+                headerName = "upgrade-insecure-requests",
+                category = AuditCategory.MIXED_CONTENT,
+                severity = AuditSeverity.HIGH,
+                summary = "Le site ne fonctionne pas en HTTPS.",
+                details = "Sans HTTPS, toutes les ressources et scripts sont chargés en clair. Ce contrôle reste passif (sans exécution du DOM).",
+                detectedValue = "HTTP non chiffré",
+                recommendation = "Activez HTTPS et ajoutez la directive CSP upgrade-insecure-requests.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -5
+            )
+            hasUpgrade || hasBlockMixed -> AuditFinding(
+                id = "mixed_content",
+                title = "Protection contre le contenu mixte active",
+                headerName = "CSP upgrade-insecure-requests",
+                category = AuditCategory.MIXED_CONTENT,
+                severity = AuditSeverity.PASS,
+                summary = "Le navigateur est invité à bloquer ou convertir les scripts HTTP en HTTPS.",
+                details = "Directive détectée : ${if (hasUpgrade) "upgrade-insecure-requests" else "block-all-mixed-content"}. Contrôle passif via en-têtes uniquement.",
+                detectedValue = if (hasUpgrade) "upgrade-insecure-requests" else "block-all-mixed-content",
+                recommendation = "Conservez cette directive et servez tous les scripts/images via HTTPS.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+            else -> AuditFinding(
+                id = "mixed_content",
+                title = "Directive anti-contenu mixte absente",
+                headerName = "upgrade-insecure-requests",
+                category = AuditCategory.MIXED_CONTENT,
+                severity = AuditSeverity.LOW,
+                summary = "Aucune directive CSP n'oblige le navigateur à passer les ressources HTTP en HTTPS.",
+                details = "En mode passif, l'application vérifie la directive serveur upgrade-insecure-requests (elle n'analyse pas le DOM exécuté).",
+                detectedValue = null,
+                recommendation = "Ajoutez upgrade-insecure-requests à votre Content-Security-Policy.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -2
+            )
+        }
+    }
+
+    private fun evaluateXssDefenseSummary(
+        csp: String?,
+        xContentType: String?,
+        setCookies: List<String>
+    ): AuditFinding {
+        val lowerCsp = csp?.lowercase(Locale.ROOT).orEmpty()
+        val hasCsp = !csp.isNullOrBlank()
+        val weakCsp = lowerCsp.contains("'unsafe-eval'") ||
+            Regex("script-src[^;]*\\*").containsMatchIn(lowerCsp) ||
+            (lowerCsp.contains("'unsafe-inline'") && !lowerCsp.contains("nonce-") && !lowerCsp.contains("sha256-"))
+        val hasNosniff = xContentType?.trim().equals("nosniff", ignoreCase = true)
+        val cookiesMissingHttpOnly = setCookies.count { !it.lowercase(Locale.ROOT).contains("httponly") }
+
+        val rec = "CSP stricte (nonces/hashes) + X-Content-Type-Options: nosniff + cookies HttpOnly"
+        val nginx = "add_header Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'\" always;\nadd_header X-Content-Type-Options \"nosniff\" always;"
+        val apache = "Header always set Content-Security-Policy \"default-src 'self'; object-src 'none'; base-uri 'self'\"\nHeader always set X-Content-Type-Options \"nosniff\""
+
+        return if (hasCsp && !weakCsp && hasNosniff && cookiesMissingHttpOnly == 0) {
+            AuditFinding(
+                id = "xss_posture",
+                title = "Défense passive anti-XSS solide",
+                headerName = "CSP + nosniff + HttpOnly",
+                category = AuditCategory.XSS,
+                severity = AuditSeverity.PASS,
+                summary = "Les protections navigateur contre l'injection de scripts sont bien combinées.",
+                details = "Contrôle strictement passif (aucun script ni payload n'est injecté). L'encodage des sorties HTML reste à vérifier côté code source.",
+                detectedValue = "CSP stricte · nosniff · HttpOnly OK",
+                recommendation = "Continuez d'échapper systématiquement toutes les entrées utilisateur côté serveur et client.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            val missing = buildList {
+                if (!hasCsp) add("CSP absente")
+                else if (weakCsp) add("CSP permissive")
+                if (!hasNosniff) add("nosniff absent")
+                if (cookiesMissingHttpOnly > 0) add("$cookiesMissingHttpOnly cookie(s) sans HttpOnly")
+            }.joinToString(" · ")
+            AuditFinding(
+                id = "xss_posture",
+                title = "Défenses navigateur anti-XSS incomplètes",
+                headerName = "CSP + nosniff + HttpOnly",
+                category = AuditCategory.XSS,
+                severity = if (!hasCsp) AuditSeverity.HIGH else AuditSeverity.MEDIUM,
+                summary = missing,
+                details = "Analyse passive uniquement : aucun test d'injection XSS n'est exécuté. Renforcez les en-têtes pour limiter l'impact d'une injection éventuelle.",
+                detectedValue = missing,
+                recommendation = "Déployez une CSP stricte sans 'unsafe-inline'/'unsafe-eval', activez nosniff et marquez les cookies HttpOnly.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0 // Scored via underlying individual checks to avoid double penalty
+            )
+        }
+    }
+
+    private fun evaluateCsrfDefenseSummary(
+        setCookies: List<String>,
+        acao: String?,
+        acac: String?
+    ): AuditFinding {
+        val cookiesMissingSameSite = setCookies.count { !it.lowercase(Locale.ROOT).contains("samesite=") }
+        val dangerousCors = acao?.trim() == "*" && acac?.trim().equals("true", ignoreCase = true)
+        val rec = "Set-Cookie: ...; SameSite=Lax; Secure; HttpOnly"
+        val nginx = "proxy_cookie_path / \"/; Secure; HttpOnly; SameSite=Lax\";"
+        val apache = "Header edit Set-Cookie ^(.*)$ \$1;HttpOnly;Secure;SameSite=Lax"
+
+        return when {
+            dangerousCors || cookiesMissingSameSite > 0 -> AuditFinding(
+                id = "csrf_posture",
+                title = "Protection passive anti-CSRF à renforcer",
+                headerName = "SameSite / CORS",
+                category = AuditCategory.CSRF,
+                severity = if (dangerousCors) AuditSeverity.HIGH else AuditSeverity.MEDIUM,
+                summary = if (dangerousCors) {
+                    "CORS autorise '*' avec les identifiants."
+                } else {
+                    "$cookiesMissingSameSite cookie(s) sans attribut SameSite explicite."
+                },
+                details = "Vérification passive des en-têtes uniquement. Les jetons anti-CSRF des formulaires et API doivent être vérifiés en revue interne.",
+                detectedValue = if (dangerousCors) "ACAO: * | ACAC: true" else "$cookiesMissingSameSite cookie(s) sans SameSite",
+                recommendation = "Définissez SameSite=Lax ou Strict sur les cookies et vérifiez l'en-tête Origin + jeton CSRF côté serveur.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+            else -> AuditFinding(
+                id = "csrf_posture",
+                title = "Signaux passifs anti-CSRF conformes",
+                headerName = "SameSite / CORS",
+                category = AuditCategory.CSRF,
+                severity = AuditSeverity.PASS,
+                summary = "Aucun cookie sans SameSite ni CORS ouvert avec identifiants détecté.",
+                details = "Complétez cette hygiène par des jetons anti-CSRF côté serveur sur toute action POST/PUT/DELETE.",
+                detectedValue = "SameSite & CORS prudents",
+                recommendation = "Maintenez SameSite=Lax/Strict et une liste blanche explicite pour CORS.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateAuthCacheHygiene(
+        headers: okhttp3.Headers,
+        isHttps: Boolean,
+        setCookies: List<String>
+    ): AuditFinding {
+        val wwwAuth = headers["WWW-Authenticate"]
+        val cacheControl = headers["Cache-Control"].orEmpty().lowercase(Locale.ROOT)
+        val basicOverHttp = !isHttps && wwwAuth?.contains("basic", ignoreCase = true) == true
+        val cachesWithSessionCookie = setCookies.isNotEmpty() &&
+            !cacheControl.contains("no-store") &&
+            !cacheControl.contains("private")
+
+        val rec = "Cache-Control: no-store, private"
+        val nginx = "add_header Cache-Control \"no-store, private\" always;"
+        val apache = "Header always set Cache-Control \"no-store, private\""
+
+        return when {
+            basicOverHttp -> AuditFinding(
+                id = "auth_privilege_hygiene",
+                title = "Authentification Basic exposée en HTTP",
+                headerName = "WWW-Authenticate",
+                category = AuditCategory.AUTH_SESSION,
+                severity = AuditSeverity.CRITICAL,
+                summary = "Le serveur demande une authentification Basic sans chiffrement HTTPS.",
+                details = "Les identifiants envoyés via Basic Auth en HTTP ne sont pas chiffrés. Note : le contournement d'auth et l'élévation de privilèges nécessitent un audit interne autorisé.",
+                detectedValue = wwwAuth,
+                recommendation = "Imposez HTTPS avant toute demande d'authentification et préférez des mécanismes modernes (OAuth2/OIDC + MFA).",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -10
+            )
+            cachesWithSessionCookie -> AuditFinding(
+                id = "auth_privilege_hygiene",
+                title = "Cache public possible avec cookie déposé",
+                headerName = "Cache-Control",
+                category = AuditCategory.AUTH_SESSION,
+                severity = AuditSeverity.LOW,
+                summary = "La réponse dépose un cookie sans directive no-store ni private.",
+                details = "Éviter la mise en cache partagée des réponses authentifiées réduit le risque d'exposition inter-comptes. Le contrôle des droits (privilèges) se vérifie uniquement côté serveur.",
+                detectedValue = headers["Cache-Control"] ?: "Absent",
+                recommendation = "Ajoutez Cache-Control: no-store, private sur les pages authentifiées et contrôlez chaque permission côté serveur.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = -2
+            )
+            else -> AuditFinding(
+                id = "auth_privilege_hygiene",
+                title = "Hygiène passive Auth & session correcte",
+                headerName = "Cache-Control / Auth",
+                category = AuditCategory.AUTH_SESSION,
+                severity = AuditSeverity.PASS,
+                summary = "Aucune authentification Basic en clair ni cache ambigu sur cookie détecté.",
+                details = "Rappel : le contournement d'authentification et l'élévation de privilèges ne se testent pas passivement par URL ; vérifiez les autorisations dans votre code serveur.",
+                detectedValue = headers["Cache-Control"] ?: "Standard",
+                recommendation = "Appliquez le principe du moindre privilège et l'authentification multifacteur (MFA) côté serveur.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateDataLeakPrevention(headers: okhttp3.Headers, isHttps: Boolean): AuditFinding {
+        val referrer = headers["Referrer-Policy"]
+        val hasSafeReferrer = !referrer.isNullOrBlank() &&
+            !referrer.contains("unsafe-url", ignoreCase = true)
+        val hasNoSniff = headers["X-Content-Type-Options"]?.trim().equals("nosniff", ignoreCase = true)
+        val rec = "Referrer-Policy: strict-origin-when-cross-origin\nX-Download-Options: noopen\nX-Permitted-Cross-Domain-Policies: none"
+        val nginx = "add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;\nadd_header X-Permitted-Cross-Domain-Policies \"none\" always;"
+        val apache = "Header always set Referrer-Policy \"strict-origin-when-cross-origin\"\nHeader always set X-Permitted-Cross-Domain-Policies \"none\""
+
+        return if (isHttps && hasSafeReferrer && hasNoSniff) {
+            AuditFinding(
+                id = "data_leak_hygiene",
+                title = "Prévention passive de fuite de données OK",
+                headerName = "Referrer / Transport",
+                category = AuditCategory.DATA_LEAK,
+                severity = AuditSeverity.PASS,
+                summary = "Chiffrement en transit, Referrer-Policy et nosniff sont en place.",
+                details = "Aucune donnée utilisateur n'est lue ni extraite. Pour évaluer un risque de violation de données, effectuez un audit interne (base de données, logs, accès et conformité PCI-DSS/RGPD).",
+                detectedValue = "HTTPS + Referrer-Policy + nosniff",
+                recommendation = "Chiffrez les données au repos, masquez les secrets dans les logs et utilisez la tokenisation pour les paiements.",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        } else {
+            val missing = buildList {
+                if (!isHttps) add("HTTPS absent")
+                if (!hasSafeReferrer) add("Referrer-Policy absente/permissive")
+                if (!hasNoSniff) add("nosniff absent")
+            }.joinToString(" · ")
+            AuditFinding(
+                id = "data_leak_hygiene",
+                title = "Hygiène de protection des données à renforcer",
+                headerName = "Referrer / Transport",
+                category = AuditCategory.DATA_LEAK,
+                severity = if (!isHttps) AuditSeverity.CRITICAL else AuditSeverity.LOW,
+                summary = missing,
+                details = "Contrôle passif des en-têtes uniquement (aucune donnée utilisateur n'est interrogée). Une évaluation complète de fuite de données requiert un audit interne autorisé.",
+                detectedValue = missing,
+                recommendation = "Activez HTTPS, Referrer-Policy stricte et nosniff ; ne stockez jamais de données bancaires brutes (utilisez un prestataire PCI-DSS).",
+                headerSnippet = rec,
+                nginxSnippet = nginx,
+                apacheSnippet = apache,
+                pointsDelta = 0
+            )
+        }
+    }
+
+    private fun evaluateServerExecutionHygiene(headers: okhttp3.Headers): AuditFinding {
+        val techHeaders = listOf("Server", "X-Powered-By", "X-AspNet-Version", "X-Runtime", "X-Generator")
+            .mapNotNull { name ->
+                val v = headers[name]
+                if (!v.isNullOrBlank() && (name != "Server" || Regex("\\d+\\.\\d+").containsMatchIn(v))) {
+                    "$name: $v"
+                } else null
+            }
+
+        val rec = "server_tokens off; / masquer X-Powered-By, X-Generator, X-Runtime"
+        val nginx = "server_tokens off;\nproxy_hide_header X-Powered-By;\nproxy_hide_header X-Generator;"
+        val apache = "ServerTokens Prod\nServerSignature Off\nHeader unset X-Powered-By"
+
+        return AuditFinding(
+            id = "server_rce_hygiene",
+            title = if (techHeaders.isEmpty()) {
+                "Surface serveur discrète (audit interne requis)"
+            } else {
+                "Pile serveur exposée (audit interne requis)"
+            },
+            headerName = "Server / RCE (Passif)",
+            category = AuditCategory.SERVER_RCE,
+            severity = if (techHeaders.isEmpty()) AuditSeverity.PASS else AuditSeverity.LOW,
+            summary = if (techHeaders.isEmpty()) {
+                "Aucune version logicielle exposée. L'exécution de code serveur / RCE ne peut pas être testée passivement par URL."
+            } else {
+                "Indices techniques exposés (${techHeaders.size}). L'exécution de code / RCE nécessite un audit interne."
+            },
+            details = "Par sécurité et légalité, 213 WebGuard n'exécute aucune sonde d'exécution de code côté serveur ni à distance (RCE). Vérifiez les correctifs OS, les dépendances (CI/CD), la désérialisation et la validation des entrées dans votre propre code.",
+            detectedValue = if (techHeaders.isEmpty()) "En-têtes discrets" else techHeaders.joinToString(" | "),
+            recommendation = "Maintenez vos runtimes et bibliothèques à jour, supprimez les bannières de version et activez l'analyse statique (SAST/SCA) en interne.",
+            headerSnippet = rec,
+            nginxSnippet = nginx,
+            apacheSnippet = apache,
+            pointsDelta = 0
+        )
     }
 
     private fun calculateScore(findings: List<AuditFinding>, isHttps: Boolean, tls: TlsDetails): Int {

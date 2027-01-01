@@ -281,7 +281,7 @@ private fun HeroBannerCard() {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f))
     ) {
         Box(
             modifier = Modifier
@@ -290,7 +290,7 @@ private fun HeroBannerCard() {
         ) {
             AsyncImage(
                 model = R.drawable.img_audit_hero_1798776443041,
-                contentDescription = "Bannière d'audit de sécurité WebGuard",
+                contentDescription = "Bannière d'audit de sécurité 213 WebGuard",
                 placeholder = previewPainter,
                 error = previewPainter,
                 contentScale = ContentScale.Crop,
@@ -347,7 +347,7 @@ private fun UrlScanInputCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
@@ -685,7 +685,7 @@ fun RecentAuditRowCard(
             .clickable(onClick = onClick)
             .testTag("recent_audit_${report.host.replace('.', '_')}"),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(

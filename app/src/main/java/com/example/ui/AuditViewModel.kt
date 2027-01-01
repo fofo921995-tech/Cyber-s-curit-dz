@@ -199,7 +199,7 @@ class AuditViewModel(application: Application) : AndroidViewModel(application) {
             .format(Date(report.timestampMs))
         val issues = report.findings.filter { it.severity != AuditSeverity.PASS }
         return buildString {
-            appendLine("Rapport d'audit défensif WebGuard")
+            appendLine("Rapport d'audit défensif 213 WebGuard")
             appendLine("Site : ${report.finalUrl}")
             appendLine("Date : $dateStr")
             appendLine("Score : ${report.score}/100 (Note ${report.grade})")

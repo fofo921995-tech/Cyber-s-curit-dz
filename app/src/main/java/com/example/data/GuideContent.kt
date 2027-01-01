@@ -207,7 +207,7 @@ object HardeningConfigGenerator {
         "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: https:; upgrade-insecure-requests"
 
     fun generateNginx(options: com.example.model.HardeningOptions): String = buildString {
-        appendLine("# Configuration Nginx défensive — WebGuard")
+        appendLine("# Configuration Nginx défensive — 213 WebGuard")
         if (options.hideServerTokens) {
             appendLine("server_tokens off;")
             appendLine("proxy_hide_header X-Powered-By;")
@@ -240,7 +240,7 @@ object HardeningConfigGenerator {
     }.trimEnd()
 
     fun generateApache(options: com.example.model.HardeningOptions): String = buildString {
-        appendLine("# Configuration Apache défensive — WebGuard")
+        appendLine("# Configuration Apache défensive — 213 WebGuard")
         if (options.hideServerTokens) {
             appendLine("ServerTokens Prod")
             appendLine("ServerSignature Off")
@@ -274,7 +274,7 @@ object HardeningConfigGenerator {
     }.trimEnd()
 
     fun generateExpress(options: com.example.model.HardeningOptions): String = buildString {
-        appendLine("// Middleware Express (Node.js) défensif — WebGuard")
+        appendLine("// Middleware Express (Node.js) défensif — 213 WebGuard")
         appendLine("app.use((req, res, next) => {")
         if (options.hideServerTokens) {
             appendLine("  res.removeHeader('X-Powered-By');")

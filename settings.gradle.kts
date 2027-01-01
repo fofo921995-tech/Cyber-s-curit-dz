@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "WebGuard"
+rootProject.name = "213 WebGuard"
 
 include(":app")

@@ -11,6 +11,13 @@ enum class AuditSeverity(val labelFr: String, val sortOrder: Int) {
 enum class AuditCategory(val labelFr: String) {
     TRANSPORT("TLS & HTTPS"),
     HEADERS("En-têtes HTTP"),
+    CLICKJACKING("Clickjacking"),
+    XSS("Protection XSS"),
+    CSRF("Protection CSRF"),
+    MIXED_CONTENT("Contenu mixte"),
+    AUTH_SESSION("Auth & Privilèges"),
+    SERVER_RCE("Code serveur / RCE"),
+    DATA_LEAK("Données utilisateur"),
     COOKIES("Cookies"),
     DISCLOSURE("Exposition")
 }

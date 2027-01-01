@@ -278,7 +278,7 @@ private fun ChecklistProgressCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))
     ) {
         Column(
@@ -484,7 +484,7 @@ private fun HardeningGeneratorSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(
@@ -605,7 +605,7 @@ private fun HardeningGeneratorSection(
             onClick = {
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Configuration défensive ${tabs[serverTab]} — WebGuard")
+                    putExtra(Intent.EXTRA_SUBJECT, "Configuration défensive ${tabs[serverTab]} — 213 WebGuard")
                     putExtra(Intent.EXTRA_TEXT, generatedCode)
                 }
                 context.startActivity(
@@ -679,7 +679,7 @@ private fun GuideTopicCard(topic: GuideTopic) {
             .fillMaxWidth()
             .testTag("guide_card_${topic.id}"),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(
             width = 1.dp,
             color = if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)

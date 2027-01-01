@@ -114,7 +114,7 @@ fun ReportScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -158,7 +158,7 @@ fun ReportScreen(
                         onClick = {
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Rapport WebGuard — ${report.host}")
+                                putExtra(Intent.EXTRA_SUBJECT, "Rapport 213 WebGuard — ${report.host}")
                                 putExtra(Intent.EXTRA_TEXT, shareTextProvider(report))
                             }
                             context.startActivity(
@@ -174,7 +174,7 @@ fun ReportScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 )
             )
@@ -199,6 +199,10 @@ fun ReportScreen(
 
                 item {
                     TlsDetailsCard(report = report)
+                }
+
+                item {
+                    DefensiveDomainsCard(report = report)
                 }
 
                 item {
@@ -258,7 +262,7 @@ private fun ReportSummaryHeroCard(report: AuditReport) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
@@ -354,7 +358,7 @@ private fun TlsDetailsCard(report: AuditReport) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
@@ -447,7 +451,7 @@ private fun FindingExpandableCard(finding: AuditFinding) {
             .fillMaxWidth()
             .testTag("finding_card_${finding.id}"),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(
             width = 1.dp,
             color = if (expanded) accent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
@@ -486,11 +490,21 @@ private fun FindingExpandableCard(finding: AuditFinding) {
                         SeverityChip(severity = finding.severity)
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = finding.headerName,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = finding.headerName,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "· ${finding.category.labelFr}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = finding.summary,
@@ -603,7 +617,7 @@ private fun RawHeadersAccordionCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -675,6 +689,137 @@ private fun RawHeadersAccordionCard(
                     }
                 }
             }
+        }
+    }
+}
+
+private data class DomainPostureRow(
+    val label: String,
+    val statusText: String,
+    val severity: AuditSeverity,
+    val requiresInternalAudit: Boolean = false
+)
+
+@Composable
+private fun DefensiveDomainsCard(report: AuditReport) {
+    val rows = remember(report.findings) {
+        fun worstFor(id: String): AuditSeverity =
+            report.findings.firstOrNull { it.id == id }?.severity ?: AuditSeverity.PASS
+
+        val authSev = worstFor("auth_privilege_hygiene")
+        val clickSev = worstFor("frame_protection")
+        val xssSev = worstFor("xss_posture")
+        val csrfSev = worstFor("csrf_posture")
+        val mixedSev = worstFor("mixed_content")
+        val rceSev = worstFor("server_rce_hygiene")
+        val dataSev = worstFor("data_leak_hygiene")
+
+        listOf(
+            DomainPostureRow(
+                label = "Auth & élévation de privilèges",
+                statusText = if (authSev == AuditSeverity.PASS) "Hygiène OK*" else "À vérifier*",
+                severity = authSev,
+                requiresInternalAudit = true
+            ),
+            DomainPostureRow(
+                label = "Clickjacking (iframe)",
+                statusText = if (clickSev == AuditSeverity.PASS) "Protégé" else "À renforcer",
+                severity = clickSev
+            ),
+            DomainPostureRow(
+                label = "Cross-site scripting (XSS)",
+                statusText = if (xssSev == AuditSeverity.PASS) "Défense OK" else "À renforcer",
+                severity = xssSev
+            ),
+            DomainPostureRow(
+                label = "CSRF / XSRF",
+                statusText = if (csrfSev == AuditSeverity.PASS) "Signaux OK*" else "À renforcer*",
+                severity = csrfSev,
+                requiresInternalAudit = true
+            ),
+            DomainPostureRow(
+                label = "Scripts à contenu mixte",
+                statusText = if (mixedSev == AuditSeverity.PASS) "Protégé" else "À renforcer",
+                severity = mixedSev
+            ),
+            DomainPostureRow(
+                label = "Exécution de code serveur",
+                statusText = "Audit interne*",
+                severity = rceSev,
+                requiresInternalAudit = true
+            ),
+            DomainPostureRow(
+                label = "Violation de données utilisateur",
+                statusText = if (dataSev == AuditSeverity.PASS) "Hygiène OK*" else "À renforcer*",
+                severity = dataSev,
+                requiresInternalAudit = true
+            ),
+            DomainPostureRow(
+                label = "Exécution à distance (RCE)",
+                statusText = "Audit interne*",
+                severity = rceSev,
+                requiresInternalAudit = true
+            )
+        )
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("defensive_domains_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Couverture par domaine défensif",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            rows.forEach { row ->
+                val (fg, bg) = if (row.requiresInternalAudit && row.severity == AuditSeverity.PASS) {
+                    WebGuardColors.semantic.info to WebGuardColors.semantic.infoContainer
+                } else {
+                    severityColors(row.severity)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = row.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = bg
+                    ) {
+                        Text(
+                            text = row.statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "* Analyse passive uniquement via en-têtes HTTP/TLS. Les failles logiques (auth, privilèges, CSRF serveur, fuite de données, RCE) ne sont pas sondées et nécessitent un audit interne autorisé.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -46,6 +46,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AppTab
 import com.example.model.ScanUiState
 import com.example.ui.AuditViewModel
+import com.example.ui.components.AlgerianFlagBackground
 import com.example.ui.screens.GuideScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.ReportScreen
@@ -61,11 +62,14 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             WebGuardTheme(darkTheme = true) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    WebGuardApp()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AlgerianFlagBackground()
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = Color.Transparent
+                    ) {
+                        WebGuardApp()
+                    }
                 }
             }
         }
@@ -113,7 +117,7 @@ fun WebGuardApp(viewModel: AuditViewModel = viewModel()) {
                     ) {
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
-                            containerColor = MaterialTheme.colorScheme.surface
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
                         ) {
                             AppTab.entries.forEach { tab ->
                                 val selected = activeTab == tab
@@ -145,11 +149,11 @@ fun WebGuardApp(viewModel: AuditViewModel = viewModel()) {
                     }
                 } else {
                     Scaffold(
-                        containerColor = MaterialTheme.colorScheme.background,
+                        containerColor = Color.Transparent,
                         contentWindowInsets = WindowInsets.safeDrawing,
                         bottomBar = {
                             NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface,
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                                 windowInsets = WindowInsets.navigationBars
                             ) {
                                 AppTab.entries.forEach { tab ->
